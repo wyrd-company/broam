@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import { suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { ReadyEvent } from "../src/interface/gate-events.generated.ts";
-import type { AdmittedStart, ErrorAnswer, ReadyItem, StartAnswer, StartRequest } from "../src/interface/http-api.generated.ts";
+import type { ReadyEvent } from "../src/interface/v0-2/gate-events.generated.ts";
+import type { AdmittedStart, ErrorAnswer, ReadyItem, StartAnswer, StartRequest } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { assertGateEvent } from "./definition.ts";
@@ -19,7 +19,10 @@ const CODEX = { "provider-instance": "codex", model: "gpt-6.2-sol" } as const;
 const OWNER = { kind: "owner", owner: "storefront" } as const;
 
 /** Four days in which a thread of nobody's used 30% of Claude's week, so that more than a third of it would be left over. */
-const fourDays = ({ xolotl: { reads, log }, clock, box }: Serving): void => {
+const fourDays = (serving: Serving): void => {
+  const { xolotl: { reads, log }, clock, box } = serving;
+  // The weeks of the others are next to nothing beside Claude's.
+  serving.learnsAs = 0.1;
   const { now } = clock;
   const { resetsAt, ...window } = reads.shift()!.windows[0]!;
   const began = resetsAt! - WEEK;
@@ -47,7 +50,12 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
       if (there !== "not set") serving.events = nats;
       fourDays(serving);
     });
-  const events = (): ReadyEvent[] => nats.stream.flatMap(({ event }) => (event.type === "broam.ready.released" ? [event as ReadyEvent] : []));
+  /** Each time that work was offered. One launch is announced once for each thing that has room then, which is one offer. */
+  const events = (): ReadyEvent[] => {
+    const offers = new Map<string, ReadyEvent>();
+    for (const { event } of nats.stream) if (event.type === "broam.ready.released") offers.getOrInsert(`${(event as ReadyEvent)["launch-id"]} ${event.at}`, event as ReadyEvent);
+    return [...offers.values()];
+  };
   const items = async ({ serving }: Holding): Promise<readonly ReadyItem[]> => (await serving.person("budgets", {})).ready;
   const later = async ({ serving }: Holding, seconds: Seconds): Promise<void> => {
     serving.clockOffset += seconds;
@@ -57,36 +65,13 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     await serving.broam.look();
   };
   /** What a workspace's handler asks when it has an event. */
-  const asks = ({ "launch-id": launch, owner, item }: ReadyEvent, request = launch): StartRequest => ({ "request-id": request, "launch-id": launch, owner, "work-type": "building", models: [CODEX, CLAUDE], ...(item.kind === "workflow" ? { workflow: item.workflow } : {}) });
+  const asks = ({ "launch-id": launch, owner, item }: ReadyEvent, request = launch): StartRequest => ({ "request-id": request, "launch-id": launch, owner, "work-type": "building", models: [CLAUDE, CODEX], ...(item.kind === "workflow" ? { workflow: item.workflow } : {}) });
   const start = <Answer = AdmittedStart>({ serving }: Holding, body: StartRequest, status = 200, token = serving.token): Promise<Answer> => serving.automation<Answer>("POST", "/v1/starts", body, {}, status, token);
   /** Has T3 Code begin what a start allows. */
   const begin = async (desk: Desk, { "thread-id": thread, "message-id": message }: AdmittedStart, script = {}): Promise<string> => {
     desk.open(thread, "claude-code");
     return desk.send(thread, { messageId: message, ...script });
   };
-
-  test("an announced reset releases ready work before the promotion ends, leaving the reserve whole", withNats(async (broam, desk) => {
-    const { serving } = broam;
-    const pool = "claude/7d";
-    const at = (hours: number) => new Date((serving.clock.now + hours * HOUR) * 1000).toISOString();
-    // All the measured pace belongs to Unassigned. Storefront has no share and can start only on a release.
-    await serving.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [] });
-    await serving.change("promotion.save", { pools: [pool], promotion: { factor: 4, until: at(4) } });
-    await serving.change("ready.add", { item: OWNER, providers: ["claude"] });
-    await serving.broam.look();
-    const before = (await serving.person("budgets", {})).division;
-    assert.equal(before.pools[0]!["above-reserve"], 0);
-    assert.deepEqual(events(), []);
-    await serving.change("reset.expect", { resets: [{ pool, at: at(2) }] });
-    await until(() => events().length === 1);
-    const after = (await serving.person("budgets", {})).division;
-    assert.deepEqual(after.reserve, before.reserve);
-    assert.ok(after.pools[0]!["above-reserve"]! > 2);
-    const answer = await start(broam, asks(events()[0]!));
-    assert.equal(answer.status, "admitted");
-    const run = await begin(desk, answer, { requests: [10] });
-    assert.equal((await desk.over(answer["thread-id"], run)).status, "completed");
-  }));
 
   test("an owner's work is begun once by an event that comes twice, goes on past its budget, and is launched anew once that is done", withNats(async (broam, desk) => {
     const { serving } = broam;
@@ -100,7 +85,7 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     assert.deepEqual([event!.owner, event!.item], ["storefront", { kind: "owner" }]);
     assert.deepEqual((await items(broam)).map(({ name, state, release }) => [name, state, release!.pool, release!.amount, release!.used]), [["Storefront", "released", "claude/7d", 2, 0]]);
 
-    // Codex has nothing that would be left over by what is known, so it is passed over.
+    // What is left over is of all providers together, so it gets the first model that it named.
     const [one, again] = [await start(broam, asks(event!)), await start(broam, asks(event!))];
     assert.deepEqual([one.status, one.model, again], ["admitted", CLAUDE, one]);
     const run = await begin(desk, one, { requests: [20, 20], tool: 3000 });

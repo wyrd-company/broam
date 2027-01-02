@@ -1,4 +1,4 @@
-import type { BudgetsPage, KnownProvider, ProviderColumn, ReadyItem } from "../interface/http-api.generated.ts";
+import type { BudgetsPage, KnownProvider, ProviderColumn, ReadyItem } from "../interface/v0-2/http-api.generated.ts";
 import type { EventsStopped } from "../allowances/ready.ts";
 import type { dueResets } from "../pools/held-resets.ts";
 import { drawsOn, insideOf, kindOf, providerName, type Corrections } from "../pools/limits.ts";

@@ -1,7 +1,7 @@
 import { installationCalls } from "./page-fixture.mjs";
 // Product-general made-up fixtures matching Broam's OpenAPI schemas, plus a test host
 // that exercises the real `src/backend.mjs` invoke/resume contract and validates stand-in
-// payloads and answers against `docs/specifications/http-api.openapi.yml`.
+// payloads and answers against `src/interface/v0-2/http-api.openapi.yml`.
 import { after } from "node:test";
 import { invoke, resume } from "../src/backend.mjs";
 import { OpenApiContractError, validatePeopleAnswer, validatePeoplePayload } from "./openapi.mjs";
@@ -717,7 +717,7 @@ const notPreviewed = () => ({ refused: { code: "invalid-call", message: "Broam h
  * Runs a frontend `callOperation` through the real `src/backend.mjs` `invoke` and `resume`
  * functions, handing each `connection.call` to `onConnectionCall({ connection, action, payload })`.
  * By default validates outgoing payloads and stand-in Broam answers against
- * `docs/specifications/http-api.openapi.yml`.
+ * `src/interface/v0-2/http-api.openapi.yml`.
  */
 export function createBackendCallOperation(onConnectionCall, { validateSpec = true, allowOpenRefusalCode = false, labelPreview = notPreviewed } = {}) {
   return async function callOperation(operation, { target, input, signal }) {

@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createAdaptorServer } from "@hono/node-server";
 
 import { Ready, type EventsStopped, type Working } from "./allowances/ready.ts";
+import type { OpenRelease } from "./allowances/releases.ts";
 import { budgetList, epicView } from "./api/budgets.ts";
 import { Kiroshi } from "./api/kiroshi.ts";
 import type { Front } from "./api/people.ts";
@@ -12,23 +13,25 @@ import { api } from "./api/server.ts";
 import { time } from "./api/words.ts";
 import { Background, type Answer } from "./background/background.ts";
 import type { Stands } from "./background/tasks.ts";
-import { budgetFor, inOrder } from "./budgets/division.ts";
+import { inOrder } from "./budgets/division.ts";
 import { estimatesBy } from "./budgets/estimates.ts";
 import type { Loaded } from "./configuration/configuration.ts";
 import { trust } from "./configuration/authorities.ts";
 import { ConfigurationError } from "./configuration/configuration.ts";
 import { readSecret, SecretError } from "./configuration/secrets.ts";
 import type { Configuration } from "./configuration/service.ts";
-import { blockersOf, isCurrentStanding, otherProviderOf, roomOnOf, withStart, type BlockersFacts } from "./decisions/blockers.ts";
-import { drawnOn, gateMoved, gateOf } from "./decisions/decisions.ts";
+import { blockersOf, isCurrentStanding, placeOf, roomOnOf, type BlockersFacts } from "./decisions/blockers.ts";
+import { Stand } from "./decisions/combined.ts";
+import { gateOf } from "./decisions/decisions.ts";
 import { asTimePasses, nextPlanChange, nextReset, type Going } from "./decisions/standing.ts";
 import { GateEvents } from "./events/gates.ts";
 import { resetEvents } from "./events/resets.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
-import type { PeopleAnswer } from "./interface/http-api.generated.ts";
+import type { PeopleAnswer } from "./interface/v0-2/http-api.generated.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
-import { ancestorsFrom, labelNow, labelThere, purposeBy, type Facts } from "./labels/labels.ts";
-import { familyNameOf, fullNameOf, kindOf, partsInVain, providerName, windowNameOf } from "./pools/limits.ts";
+import { Attributions, factsBy } from "./labels/attribution.ts";
+import { ancestorsFrom, labelNow, labelThere, type Facts } from "./labels/labels.ts";
+import { familyNameOf, kindOf, partsInVain, providerName, windowNameOf } from "./pools/limits.ts";
 import { poolId, type Seconds } from "./pools/types.ts";
 import { NEARLY } from "./budgets/payments.ts";
 import { NatsSink, type EventSink } from "./sources/nats.ts";
@@ -37,12 +40,12 @@ import { Xolotl, XolotlError, type AccountNow } from "./sources/xolotl.ts";
 import { BEGINS_WITHIN, savedProviderOf, startClaimsOf, Starts, WAITING_FOR, waitingStartsOf } from "./starts/starts.ts";
 import type { LaunchLookup } from "./starts/types.ts";
 import { check, OtherVersionError } from "./store/database.ts";
-import { Store, TABLES, type StoredMove } from "./store/store.ts";
+import { Store, TABLES, type Place } from "./store/store.ts";
 import { TABLES as TURN_TABLES, TurnStore } from "./store/turn-store.ts";
-import type { AutoMovePlan } from "./turns/going-on.ts";
 import { Turns, unseen, type Blockers } from "./turns/turns.ts";
 import type { Model } from "./turns/types.ts";
 import { VERSION } from "./version.ts";
+import { workTypeNames } from "./work-types/work-types.ts";
 import { Workspaces, type Writer } from "./workspaces/workspaces.ts";
 
 /** How often Broam asks for what is new, and how soon again after a failure. */
@@ -65,6 +68,8 @@ export interface Options {
   readonly askHoldAfter?: number;
   /** Seam for open ready-work launches; omitted until ready work supplies it. */
   readonly launch?: LaunchLookup;
+  /** The releases behind those launches, for tests. */
+  readonly released?: () => readonly OpenRelease[];
   /** Optional NATS JetStream event sink override for stand-in tests. */
   readonly events?: EventSink;
   /** Retry interval in milliseconds when NATS is unreachable. */
@@ -113,7 +118,7 @@ export class Service {
   #resetWake: (() => void) | null = null;
   #soon: ReturnType<typeof setTimeout> | null = null;
 
-  private constructor({ value: configuration, originOf }: Loaded<Configuration>, turnStore: TurnStore, background: Background, actions: readonly string[], { log = consoleLog, now = clock, runs = true, askHoldAfter, launch, events, eventRetryMs, catchUpMs, togetherMs = TOGETHER }: Options) {
+  private constructor({ value: configuration, originOf }: Loaded<Configuration>, turnStore: TurnStore, background: Background, actions: readonly string[], { log = consoleLog, now = clock, runs = true, askHoldAfter, launch, released = () => [], events, eventRetryMs, catchUpMs, togetherMs = TOGETHER }: Options) {
     this.#configuration = configuration;
     this.#log = log;
     this.#runs = runs;
@@ -137,10 +142,11 @@ export class Service {
       const [stands, turns, starts, ready] = [asTimePasses(background.stands, now()), this.#turns, this.#starts, this.#ready];
       // The other runs of a claim's thread come from `run_span`. Only the background counts with those, and it is given them anew.
       const claims = keptUntil(() => turnStore.writesTo("claim", "start"), () => [...turns.claims(), ...starts.claims()]);
-      const releases = keptUntil(() => turnStore.writesTo("release"), () => ready.open(stands));
+      const releases = keptUntil(() => turnStore.writesTo("release"), () => [...ready.open(stands), ...released()]);
       const narrowedHolders = keptUntil(() => turnStore.writesTo("turn", "start", "run_span", "pending_send"), () => [...turns.narrowedHolders(), ...starts.narrowedHolders()]);
       return {
         ...stands,
+        now: now(),
         get claims() { return claims(); },
         get releases() { return releases(); },
         get narrowedHolders() { return narrowedHolders(); },
@@ -156,7 +162,13 @@ export class Service {
       place: (workspace, id) => this.#turns.thread(workspace, id),
       said: (workspace, id, part) => store.saidOf(workspace, id, part),
     });
-    const facts = (): BlockersFacts => ({ standing: standing(), ...labelFacts(), now: now(), held: heldToBudgets(), corrections: configuration.pools });
+    /** What says what each thread counts for, by where T3 Code shows it now. The budgets and types are read again only once something was written. */
+    const known = keptUntil(() => store.othersWrote, () => ({ budgets: store.books.budgets(), types: workTypeNames(store.books) }));
+    const counts = (): Attributions => {
+      const { budgets, types } = known();
+      return new Attributions(budgets, types, factsBy(store, (workspace, id) => this.#turns.thread(workspace, id)), { pathOf: (path) => store.books.alias(path)?.budget ?? null, repoOf: (workspace, project) => store.books.repoOfProject(workspace, project) });
+    };
+    const facts = (): BlockersFacts => ({ standing: standing(), now: now(), held: heldToBudgets(), place: (workspace, id) => this.#turns.thread(workspace, id), by: counts(), corrections: configuration.pools });
     const blockers = (): Blockers => {
       const current = facts();
       return (workspace, thread, agent, model, start) => blockersOf(current, { workspace, thread, provider: agent === null ? null : providerOf(agent), model, ...(start === undefined ? {} : { start }) });
@@ -165,42 +177,6 @@ export class Service {
       const current = facts();
       return (workspace: string, thread: string, provider: "claude" | "codex" | "antigravity", model: string, isAutomation = false, messageId: string | null = null) =>
         roomOnOf(current, { workspace, thread, provider, model, isAutomation, messageId }, NEARLY);
-    };
-    const autoTarget = () => {
-      const current = facts();
-      return (workspace: string, thread: string, currentProvider: "claude" | "codex" | "antigravity" | null, candidates: readonly { readonly provider: "claude" | "codex" | "antigravity"; readonly instance: string; readonly model: string }[], isAutomation = false) =>
-        otherProviderOf(current, { workspace, thread, provider: currentProvider, isAutomation }, candidates, NEARLY);
-    };
-    const recordAutoMove = ({ workspace, thread, heldRun, fromPoolId, toPool, toInstance, toModel, reasons, budget, at, endedMove }: AutoMovePlan): Promise<StoredMove | null> => {
-      const stands = standing();
-      const fromPool = fromPoolId === null ? undefined : stands.pools.get(fromPoolId);
-      const first = reasons[0];
-      const where = fromPool === undefined ? (first?.pool ?? "") : fullNameOf(fromPool.limit);
-      const text = first === undefined
-        ? `Moved to ${fullNameOf(toPool.limit)}`
-        : first.kind === "budget" && budget !== null
-          ? gateMoved(stands.division, budget, "closed", where)
-          : first.kind === "type-cap"
-            ? `${first.text.split(" has ")[0]} closed on ${where}`
-            : first.text;
-      return background.ask("recordMove", {
-        workspace,
-        thread,
-        kind: "auto",
-        changeId: null,
-        heldRun,
-        from: {
-          provider: fromPool?.limit.provider ?? (first?.pool.split("/")[0] as "claude" | "codex" | "antigravity" | undefined) ?? toPool.limit.provider,
-          account: fromPool?.limit.account ?? "",
-          window: fromPool?.limit.window ?? "",
-          periodStart: fromPool?.beganAt ?? null,
-          until: fromPool?.resetsAt ?? null,
-        },
-        to: { provider: toPool.limit.provider, account: toPool.limit.account, window: toPool.limit.window, instance: toInstance, model: toModel },
-        at,
-        text,
-        by: null,
-      }, endedMove);
     };
     this.#turns = new Turns({
       store: turnStore,
@@ -213,9 +189,6 @@ export class Service {
       through: () => background.stands.through,
       blockers,
       room,
-      autoTarget,
-      recordAutoMove,
-      markMoveRan: (number, ranAt) => background.ask("markMoveRan", number, ranAt),
       endMove: (number, endedAt) => background.ask("endMove", number, endedAt),
       endMovesOf: (workspace, thread, endedAt, upTo) => background.ask("endMovesOf", workspace, thread, endedAt, upTo),
       markNeedRun: (number, askRun, askBeganAt) => background.ask("markNeedRun", number, askRun, askBeganAt),
@@ -226,18 +199,11 @@ export class Service {
       startContext: (workspace, thread, run) => this.#starts.startContext(workspace, thread, run),
       hasUnbegunStart: (workspace, thread, parent) => this.#starts.hasUnbegunStart(workspace, thread, parent),
       startsHeard: (workspace, seen, isWhole, gone) => this.#starts.heard(workspace, seen, isWhole, gone),
-      drawnPools: (provider, model) => drawnOn(asTimePasses(background.stands, now()), provider, model, configuration.pools).filter(({ kind, resetsAt }) => kind === "weekly" && resetsAt !== null).map(({ id }) => id),
-      budgetOf: (workspace, id) => {
-        return budgetFor(background.stands.division, purposeBy(labelNow(workspace, id, labelFacts())));
-      },
+      budgetOf: (workspace, id) => counts().of(workspace, id).budget.id,
       narrowedGates: () => {
-        const current = asTimePasses(background.stands, now());
-        const out: { readonly budget: string; readonly pool: string }[] = [];
-        for (const pool of current.pools.values()) {
-          if (pool.kind !== "weekly" || pool.resetsAt === null) continue;
-          for (const budget of pool.narrowed) out.push({ budget, pool: pool.id });
-        }
-        return out;
+        const { combined, claims, isLimited } = standing();
+        const stand = new Stand(combined, claims);
+        return isLimited ? [...combined.budgets.keys()].filter((id) => stand.isNarrowed(id)) : [];
       },
       workspacePicture: (workspace) => this.#workspaces.picture(workspace),
       onRunEnded: () => this.#starts.review(),
@@ -254,6 +220,11 @@ export class Service {
       corrections: configuration.pools,
       place: (workspace, id) => this.#turns.thread(workspace, id),
       labelOf: (workspace, there) => labelThere(workspace, there, labelFacts()),
+      placeOf: (workspace, start) => {
+        const { budget, slice } = counts().ofStart(workspace, start);
+        return { budget: budget.id, slice: slice?.id ?? null, "work-type": start.workType };
+      },
+      reach: (workspace, thread) => this.#turns.reach(workspace, thread),
       isHeld: (workspace) => heldToBudgets().has(workspace),
       isRunning: (workspace, thread, run) => this.#turns.isRunActive(workspace, thread, run),
       workspacePicture: (workspace) => this.#workspaces.picture(workspace),
@@ -272,9 +243,10 @@ export class Service {
     const working = (): Working[] | null => {
       const pictures = new Map(store.workspaces().map(({ id }) => [id, this.#workspaces.picture(id)]));
       if ([...pictures.values()].includes("catching-up")) return null;
-      const { covers, place, said } = facts();
+      const by = counts();
+      const place = (workspace: string, id: string): Place | undefined => this.#turns.thread(workspace, id);
       const of = (workspace: string, thread: string, run: string | null): Working[] =>
-        !pictures.has(workspace) ? [] : [{ workspace, isSilent: pictures.get(workspace) !== "current", lineage: ancestorsFrom(workspace, thread, place), isRunning: run !== null, owner: labelNow(workspace, thread, withStart({ covers, place, said }, workspace, thread, run === null ? undefined : this.#starts.startContext(workspace, thread, run))).owner.value }];
+        !pictures.has(workspace) ? [] : [{ workspace, isSilent: pictures.get(workspace) !== "current", lineage: ancestorsFrom(workspace, thread, place), isRunning: run !== null, owner: placeOf(by, workspace, thread, run === null ? undefined : this.#starts.startContext(workspace, thread, run)?.start).budget }];
       const isLetThrough = (workspace: string, run: string): boolean => !["refused", "paused"].includes(turnStore.decided(workspace, run)?.decision ?? "");
       return [
         ...this.#turns.running().filter(({ workspace, run }) => isLetThrough(workspace, run)).flatMap(({ workspace, thread, run }) => of(workspace, thread, run)),
@@ -354,7 +326,7 @@ export class Service {
         return { at: time(now()), gates: inOrder(stands.division).flatMap((budget) => weekly.map(({ id }) => gateOf(stands, budget, id))) };
       },
       budgets: (workspace, thread) => {
-        const { standing: stands, covers, place, said } = facts();
+        const [stands, { covers, place, said }] = [standing(), labelFacts()];
         if (thread === null) return budgetList(stands, now(), null);
         return place(workspace, thread) === undefined ? null : budgetList(stands, now(), { thread, label: labelNow(workspace, thread, { covers, place, said }) });
       },
@@ -395,7 +367,7 @@ export class Service {
     const going: Going = {
       held: [
         ...unseen(turnStore.waits(), turnStore.questions()),
-        ...waitingStartsOf(turnStore.activeWaitingStarts(at - WAITING_FOR), savedProviderOf(turnStore), () => true, at),
+        ...waitingStartsOf(turnStore.startsInLine(at - WAITING_FOR), savedProviderOf(turnStore), () => true, at),
       ],
       claims: [
         ...turnStore.claims().map((claim) => ({ ...claim, isRunning: false })),

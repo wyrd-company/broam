@@ -13,6 +13,12 @@ export const agentTools = () => json("agent-tools.schema.v1.json");
 export const gateEvents = () => json("gate-events.schema.v1.json");
 export const serviceConfiguration = () => json("configuration.service.schema.v1.json");
 export const hookConfiguration = () => json("configuration.hook.schema.v1.json");
+/** What Broam 0.2 speaks, for the code that has not moved to the definitions above yet. */
+export const v0_2 = {
+  httpApi: () => parse(read("src/interface/v0-2/http-api.openapi.yml")),
+  agentTools: () => JSON.parse(read("src/interface/v0-2/agent-tools.schema.v1.json")),
+  gateEvents: () => JSON.parse(read("src/interface/v0-2/gate-events.schema.v1.json")),
+};
 export const readYaml = (name) => parse(read(name));
 export { read };
 

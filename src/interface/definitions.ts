@@ -26,12 +26,12 @@ export const hookConfiguration = (): JsonSchema => hook as JsonSchema;
 
 const PRESENT: JsonSchema = { type: ["string", "number", "boolean", "object", "array", "null"] };
 
-/** Removes `if`/`then`/`else` (which Zod's JSON Schema converter rejects), turns boolean `true` property schemas into `PRESENT`, and says that a part with `required` is an object, without which the converter takes no notice of it. */
+/** Removes `if`/`then`/`else` (which Zod's JSON Schema converter rejects), turns boolean `true` property schemas into `PRESENT`, and says that a part with `required` or `properties` is an object, without which the converter takes no notice of it. */
 function stripConditionals(node: unknown, isSchema = true): unknown {
   if (isSchema && node === true) return PRESENT;
   if (Array.isArray(node)) return node.map((item) => stripConditionals(item, isSchema));
   if (node === null || typeof node !== "object") return node;
-  const isObject = isSchema && "required" in node && !("type" in node);
+  const isObject = isSchema && ("required" in node || "properties" in node) && !("type" in node);
   return Object.fromEntries(
     Object.entries(isObject ? { type: "object", ...node } : node)
       .filter(([key]) => !(isSchema && (key === "if" || key === "then" || key === "else")))
@@ -65,15 +65,22 @@ export function validator<Value>(schema: JsonSchema): z.ZodType<Value> {
   });
 }
 
-let api: { readonly components: { readonly schemas: Readonly<Record<string, JsonSchema>> } } | undefined;
-const schemas = (): Readonly<Record<string, JsonSchema>> => (api ??= parse(read("http-api.openapi.yml")) as NonNullable<typeof api>).components.schemas;
+/** The validators of one OpenAPI document, which is read when the first of them is asked for. */
+export function apiValidators(text: () => string) {
+  let api: { readonly components: { readonly schemas: Readonly<Record<string, JsonSchema>> } } | undefined;
+  const schemas = (): Readonly<Record<string, JsonSchema>> => (api ??= parse(text()) as NonNullable<typeof api>).components.schemas;
 
-/** Checks the payload of each action that a person can call, by the action. */
-export const payloadValidators = (): ReadonlyMap<string, z.ZodType> =>
-  new Map(schemas()["PeopleCall"]!.oneOf!.map(({ properties }) => [properties!["action"]!["const"] as string, apiValidator(properties!["payload"]!.$ref!.split("/").at(-1)!)]));
+  /** Checks a value against a schema of the HTTP API, by the schema's name. A member that the schema does not know passes. */
+  function apiValidator<Value>(name: string): z.ZodType<Value> {
+    const $defs = JSON.parse(JSON.stringify(schemas()).replaceAll("#/components/schemas/", "#/$defs/")) as Record<string, JsonSchema>;
+    return validator<Value>({ $schema: "https://json-schema.org/draft/2020-12/schema", $ref: `#/$defs/${name}`, $defs });
+  }
 
-/** Checks a value against a schema of the HTTP API, by the schema's name. A member that the schema does not know passes. */
-export function apiValidator<Value>(name: string): z.ZodType<Value> {
-  const $defs = JSON.parse(JSON.stringify(schemas()).replaceAll("#/components/schemas/", "#/$defs/")) as Record<string, JsonSchema>;
-  return validator<Value>({ $schema: "https://json-schema.org/draft/2020-12/schema", $ref: `#/$defs/${name}`, $defs });
+  /** Checks the payload of each action that a person can call, by the action. */
+  const payloadValidators = (): ReadonlyMap<string, z.ZodType> =>
+    new Map(schemas()["PeopleCall"]!.oneOf!.map(({ properties }) => [properties!["action"]!["const"] as string, apiValidator(properties!["payload"]!.$ref!.split("/").at(-1)!)]));
+
+  return { apiValidator, payloadValidators };
 }
+
+export const { apiValidator, payloadValidators } = apiValidators(() => read("http-api.openapi.yml"));

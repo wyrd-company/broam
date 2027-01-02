@@ -1,17 +1,14 @@
-import type { BudgetId, PoolId } from "../interface/http-api.generated.ts";
+import type { BudgetId, PoolId } from "../interface/v0-2/http-api.generated.ts";
 import { coursesOf, elapsed, isFirstDay, lasting, stillTakes, sumsOf, type BudgetOf, type Course, type Courses } from "../pools/forecast.ts";
 import type { MeasuredPeriod, PoolState } from "../pools/measure.ts";
 import type { Promotion, Seconds } from "../pools/types.ts";
 import { inOrder, sliceOn, type Division } from "./division.ts";
 import { countsOf } from "./estimates.ts";
-import { isUsedUp, NEARLY } from "./payments.ts";
+import { NEARLY } from "./payments.ts";
 
-// What each budget is on course for on one weekly pool, what it lends, and what the others borrowed. Every number is a
-// percentage of that pool. This is the only place that works these out: whatever is written down for an interval and
-// whatever is decided or shown comes from here.
-
-/** A budget opens when this much can be borrowed, so that a loan is worth a turn. */
-export const STEP = 1;
+// What each budget is on course for on one weekly pool, what it lends, and what the others borrowed, as the pages of 0.2
+// show it and as its settled weeks have it. Every number is a percentage of that pool. Nothing is decided by any of it:
+// `combining.ts` has what each budget used and can borrow of combined capacity.
 
 export type Percents = ReadonlyMap<BudgetId, number>;
 export const totalOf = (parts: Percents | readonly number[]): number => [...parts.values()].reduce((sum, part) => sum + part, 0);
@@ -94,9 +91,6 @@ export function weigh(state: Pick<PoolState, "present" | "used"> | null, previou
   return { own, courses, spareAt };
 }
 
-/** Whether a loan is what a budget needs to go on, and can be had: it has used its share, and has one. A budget without a share on a pool borrows nothing there, and neither does one that never borrows. Both wait for the reset. */
-export const mayBorrow = ({ share, ordinary, borrows }: Pick<Own, "share" | "ordinary" | "borrows">): boolean => borrows && share > 0 && isUsedUp({ share, ordinary });
-
 /** What every budget has borrowed, of those that did. */
 export const loansOf = (own: Weighed["own"]): Percents => new Map([...own].flatMap(([id, one]) => (borrowedOf(one) > 0 ? [[id, borrowedOf(one)]] : [])));
 
@@ -119,9 +113,6 @@ export function lentOf(lenders: ReturnType<typeof lendersOf>): Percents {
 
 /** What a lender may take from the reserve once the pool is down to it: what it lent and has not had back, never past its share, and no more than is left there. */
 export const comesBack = ({ share, ordinary, lent, back, left }: { readonly share: number; readonly ordinary: number; readonly lent: number; readonly back: number; readonly left: number }): number => Math.max(0, Math.min(lent - back, share - ordinary - back, left));
-
-/** What can be borrowed, before what runs have claimed of it: the smaller of what all lend together without what is borrowed, and what the pool has above its reserve. */
-export const canBorrow = (own: Weighed["own"], above: number): number => Math.max(0, Math.min(totalOf([...own.values()].map(({ lends }) => lends)) - totalOf(loansOf(own)), above));
 
 /** A budget that is on course to borrow. */
 interface Borrowing {

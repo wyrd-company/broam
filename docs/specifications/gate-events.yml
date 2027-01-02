@@ -4,9 +4,11 @@ relationships:
     - usage-budgeting
 title: Broam gate events
 description: |-
-  What Broam publishes over NATS JetStream when a gate changes, when ready work is released and when a held reset is due, for the workflows and orchestrators of every workspace. The definition is [gate-events.schema.v1.json](gate-events.schema.v1.json), a JSON Schema of one message.
+  What Broam publishes over NATS JetStream when the gate of a budget or the guard of a provider changes, when ready work is released and when a held reset is due, for the workflows and orchestrators of every workspace. The definition is [gate-events.schema.v1.json](gate-events.schema.v1.json), a JSON Schema of one message.
 
-  An event is a reason to look and never the state itself. Its reader asks Broam through the [HTTP API](http-api.yml), whose definitions of a gate, an owner and a workspace the events share. Where Broam finds the NATS server is in its [configuration](configuration.yml).
+  A gate is known by its budget, and a guard by its provider's limit. `kind` in `gate` says which of the two it is.
+
+  An event is a reason to look and never the state itself. Its reader asks Broam through the [HTTP API](http-api.yml), whose definitions of a gate, a guard, a budget and a workspace the events share. Where Broam finds the NATS server is in its [configuration](configuration.yml).
 
   `task generate` writes the types in `src/interface/gate-events.generated.ts` from the definition. A reader in TypeScript asks `isKnownEvent` in `src/interface/gate-events.ts` first, and `type` then says which event it has.
 format: json-schema

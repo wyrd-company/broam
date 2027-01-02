@@ -23,7 +23,7 @@ const RIGHTS: Right[] = [...PAGE.matchAll(/^\| (Publish|Subscribe) \| `([^`]+)` 
 const TO_CREATE = RIGHTS;
 const WITH_A_STREAM = RIGHTS.filter(({ toCreate }) => !toCreate);
 
-const EVENT: StreamEvent = { id: "event-1", type: "broam.gate.removed", at: "2026-09-14T09:30:00Z", budget: "storefront", pool: "claude/7d" };
+const EVENT: StreamEvent = { id: "event-1", type: "broam.gate.removed", at: "2026-09-14T09:30:00Z", budget: "bdg_unassigned" };
 
 const servers: string[] = [];
 const docker = (...given: string[]): string => execFileSync("docker", given, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();

@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { suite, test } from "node:test";
 
-import { payloadValidators } from "../src/interface/definitions.ts";
-import type { PeopleActions, PeopleAnswer } from "../src/interface/http-api.generated.ts";
+import { payloadValidators } from "../src/interface/v0-2/definitions.ts";
+import type { PeopleActions, PeopleAnswer } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, INTERVAL, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Holding } from "./holding.ts";
@@ -47,7 +47,7 @@ suite("what is reserved for people", () => {
     desk.open(ASKS, "claude-code", { conversation: ASKS });
     assert.equal((await desk.over(ASKS, desk.send(ASKS))).status, "completed");
     await until(async () => (await serving.broam.look(), (await view(ASKS)).used.some(({ thread }) => thread > 0)));
-    await serving.change("shares.save", { changes: [[CLAUDE, 0], ["codex/7d", 25]].map(([pool, share]) => ({ target: { kind: "budget", budget: "storefront" }, pool: pool as string, share: share as number })) });
+    await broam.fill("claude", 92);
     for (const thread of [ASKS, MOVES, GOES]) {
       if (thread !== ASKS) desk.open(thread, "claude-code");
       assert.equal((await desk.over(thread, desk.send(thread))).failure?.class, "usage_limit");

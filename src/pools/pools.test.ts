@@ -530,7 +530,7 @@ test("a window without a length is no limit, also one that an earlier version ke
 suite("a pass", () => {
   test("reads only what is open once a period is settled, and leaves it alone after that", async () => {
     let now = MONDAY + DAY;
-    const story = told({ from: MONDAY, to: MONDAY + 60 * DAY, weeks: Array.from({ length: 9 }, (_, week) => ({ start: MONDAY + week * WEEK })), work: (start) => (start % HOUR === 0 ? [used("a", 5)] : []), takes: () => 10 });
+    const story = told({ from: MONDAY, to: MONDAY + 109 * DAY, weeks: Array.from({ length: 16 }, (_, week) => ({ start: MONDAY + week * WEEK })), work: (start) => (start % HOUR === 0 ? [used("a", 5)] : []), takes: () => 10 });
     const broam = running(asXolotl(new Map([[CLAUDE, story]]), () => now), () => now);
     await broam.look();
     now = MONDAY + 8 * DAY;
@@ -542,11 +542,12 @@ suite("a pass", () => {
     broam.pools.pass();
     assert.deepEqual(broam.store.settledUntil(CLAUDE), learned);
 
-    // Seven weeks on, the intervals of the first weeks are gone. The periods, their charges and what was learned are not.
-    for (; now < MONDAY + 58 * DAY; now += DAY) await broam.look();
-    assert.ok(broam.store.oldestInterval()! >= now - DAY - 5 * WEEK - 2 * DAY);
+    // Fifteen weeks on, the intervals of the first weeks are gone. The periods, their charges and what was learned are not.
+    for (; now < MONDAY + 107 * DAY; now += DAY) await broam.look();
+    const oldest = broam.store.oldestInterval()!;
+    assert.ok(oldest >= now - DAY - 90 * DAY - 2 * DAY && oldest <= now - DAY - 90 * DAY, "ninety days are kept");
     const all = broam.store.periodsOf(CLAUDE);
-    assert.equal(all.length, 8);
+    assert.equal(all.length, 15);
     assert.deepEqual(all.at(-1), first);
     for (const [index, { start, end, divided }] of all.toReversed().entries()) assert.deepEqual([start, end, divided], [MONDAY + index * WEEK, MONDAY + (index + 1) * WEEK, 84]);
     assert.ok(stateOf(broam).present!.workPerPercent! > 9);
@@ -634,12 +635,12 @@ suite("a pass", () => {
     assert.ok(stateOf(broam).used! > latest.pools[0]!.state!.used!);
   });
 
-  test("lets go of a limit that nobody has read for five weeks", async () => {
+  test("lets go of a limit that nobody has read for ninety days", async () => {
     let now = MONDAY + 2 * DAY;
     const story = told({ from: MONDAY, to: MONDAY + 2 * DAY, weeks: [{ start: MONDAY }], work: () => [used("a", 1)] });
     const broam = running(asXolotl(new Map([[CLAUDE, story]]), () => now), () => now);
     await broam.look();
-    now += 5 * WEEK + DAY + HOUR;
+    now += 90 * DAY + DAY + HOUR;
     broam.pools.pass();
     broam.pools.pass();
     assert.deepEqual(broam.pools.latest.pools, []);

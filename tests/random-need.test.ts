@@ -98,7 +98,20 @@ suite("random sequences of need.ask against an independent oracle", () => {
         }
         return true;
       });
-      const poolByProvider = new Map((await srv.person("budgets", {})).division.pools.map((p) => [p.provider, p.id]));
+      const shorts = new Set<(typeof INSTANCE)[Agent]["provider"]>();
+      /** Has the budget be open on one provider alone, as the short limits of the others are full. */
+      const openOnly = async (provider: (typeof INSTANCE)[Agent]["provider"]): Promise<void> => {
+        for (const { provider: other } of Object.values(INSTANCE)) {
+          if (other === provider || shorts.has(other)) continue;
+          shorts.add(other);
+          await broam.fillShort(other, true);
+        }
+        await broam.open();
+      };
+      const clearShorts = async (): Promise<void> => {
+        for (const provider of shorts) await broam.fillShort(provider, false);
+        shorts.clear();
+      };
 
       const replies = [
         "2-5 requests: finish the patch",
@@ -138,7 +151,6 @@ suite("random sequences of need.ask against an independent oracle", () => {
         const xolotlBeforeSeed = srv.xolotl.holds.asked.length;
         const agyBeforeSeed = desk.antigravity.length;
         const lastPress: { id: string | null } = { id: null };
-        const openedAltPools = new Set<string>();
 
         /** Round 6 invariant checked after every step and every restart: every accepted press (move, question, grant) has gone out, ended for a reason the view shows, or waits for a named cause. */
         const assertAcceptedPressInvariant = async (label: string): Promise<void> => {
@@ -311,8 +323,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
             return v.state === "held" && v.blocked?.need?.state === "given";
           });
           // Open ONLY the target provider so current provider remains held while target has room.
-          await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: poolByProvider.get(target.provider)!, share: 10 }] });
-          await srv.broam.look();
+          await openOnly(target.provider);
           const viewBeforeMove = await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } });
           const beforeMoveDisp = desk.dispatched.length;
           await srv.change("thread.move", {
@@ -327,9 +338,8 @@ suite("random sequences of need.ask against an independent oracle", () => {
           assert.equal(moveDisp.text, AFTER_ASK_CARRY_ON, `seed ${seed}: move after answer must send AFTER_ASK_CARRY_ON`);
           assert.equal(moveDisp.modelSelection?.instanceId, target.instance);
           await until(() => desk.runs(threadId).every((r) => r.endedAt !== null));
-          // Clear the per-pool override share before re-closing all pools.
-          await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: poolByProvider.get(target.provider)!, share: null }] });
           await broam.close();
+          await clearShorts();
           hit.moveAfterAnswer++;
         } else if (special === 5) {
           // Scenario E: budget closes between carry-on dispatch and hook -> carry-on is refused by ordinary budgets (no #isOwn exemption)!
@@ -457,12 +467,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
             if (viewNow.state === "held" && viewNow["held-run"] !== null) {
               const targetAgent: Agent = current.provider === "claude" ? "codex" : "claude-code";
               const target = INSTANCE[targetAgent];
-              const targetPool = poolByProvider.get(target.provider)!;
-              if (!budgetOpen) {
-                await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: targetPool, share: 10 }] });
-                openedAltPools.add(targetPool);
-                await srv.broam.look();
-              }
+              if (!budgetOpen) await openOnly(target.provider);
               const freshView = await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } });
               if (freshView.state === "held" && freshView["held-run"] !== null) {
                 const moveId = randomUUID();
@@ -487,8 +492,12 @@ suite("random sequences of need.ask against an independent oracle", () => {
             budgetOpen = !budgetOpen;
             if (budgetOpen) {
               markUnblocked();
+              await clearShorts();
               await broam.open();
-            } else await broam.close();
+            } else {
+              await broam.close();
+              await clearShorts();
+            }
             await sleep(40);
           } else if (roll < 0.76) {
             if (!hasOverride) {
@@ -577,7 +586,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
           }
         }
 
-        // Cleanup seed state: restore workspace, clear temporary alt-pool shares, unarchive, open budget, and verify thread is NEVER stuck.
+        // Cleanup seed state: restore workspace, have every provider's short limit reset, unarchive, open budget, and verify thread is NEVER stuck.
         markUnblocked();
         desk.onDispatchedScript = undefined;
         srv.box.onBeforeDispatch = () => undefined;
@@ -586,10 +595,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
           await srv.change("change.undo", { undo: removedUndoId });
           await until(() => srv.box.isFollowed);
         }
-        if (openedAltPools.size > 0) {
-          await srv.change("shares.save", { changes: [...openedAltPools].map((pool) => ({ target: { kind: "budget" as const, budget: "storefront" }, pool, share: null })) });
-          openedAltPools.clear();
-        }
+        await clearShorts();
         if (archived) desk.unarchive(threadId);
         if (!wsHeld) await srv.change("workspace.hold", { workspace: srv.box.id, held: true });
         await broam.open();
@@ -666,8 +672,8 @@ suite("random sequences of need.ask against an independent oracle", () => {
     const dir = mkdtempSync(join(tmpdir(), "broam-rnd-fault-"));
     const by = { issuer: "https://id.example.com", subject: "1", name: "Ana" };
     const LIMIT = { message: "Storefront has used its 10% of Claude's week", resetsAt: 2000 };
-    const BLOCKED = { reasons: [{ kind: "budget" as const, text: "Storefront has used its 10%", pool: "claude/7d" }], reopens: { at: "2027-03-06T00:00:00Z", about: false }, budget: "storefront", loans: {}, overrides: [] };
-    const OPEN = { reasons: [], reopens: null, budget: "storefront", loans: {}, overrides: [] };
+    const BLOCKED = { reasons: [{ kind: "budget" as const, text: "Storefront has used its 10%", pool: "claude/7d" }], reopens: { at: "2027-03-06T00:00:00Z", about: false }, budget: "storefront", aside: null, overrides: [] };
+    const OPEN = { reasons: [], reopens: null, budget: "storefront", aside: null, overrides: [] };
 
     try {
       for (let seed = 1; seed <= 30; seed++) {
@@ -1055,8 +1061,8 @@ suite("random sequences of need.ask against an independent oracle", () => {
 
     const dir = mkdtempSync(join(tmpdir(), "broam-rnd-r3-"));
     const by = { issuer: "https://id.example.com", subject: "1", name: "Ana" };
-    const BLOCKED = { reasons: [{ kind: "budget" as const, text: "Storefront has used its 10%", pool: "claude/7d" }], reopens: { at: "2027-03-06T00:00:00Z", about: false }, budget: "storefront", loans: {}, overrides: [] };
-    const OPEN = { reasons: [], reopens: null, budget: "storefront", loans: {}, overrides: [] };
+    const BLOCKED = { reasons: [{ kind: "budget" as const, text: "Storefront has used its 10%", pool: "claude/7d" }], reopens: { at: "2027-03-06T00:00:00Z", about: false }, budget: "storefront", aside: null, overrides: [] };
+    const OPEN = { reasons: [], reopens: null, budget: "storefront", aside: null, overrides: [] };
 
     try {
       for (let seed = 1; seed <= 25; seed++) {

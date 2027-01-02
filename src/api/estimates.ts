@@ -1,7 +1,7 @@
 import { workOn, type Estimate } from "../budgets/estimates.ts";
 import { boundsOf, shareOn, type Division } from "../budgets/division.ts";
 import { roundedParts, tenth } from "../budgets/tenths.ts";
-import type { Owner, PlannedEpic, PoolId, WorkType, Estimate as View } from "../interface/http-api.generated.ts";
+import type { Owner, PlannedEpic, PoolId, WorkType, Estimate as View } from "../interface/v0-2/http-api.generated.ts";
 import { stillTakes } from "../pools/forecast.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { Since } from "../store/store.ts";

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, suite, test } from "node:test";
 
-import type { Budget, EpicFinished, ErrorAnswer, FinishedEpic, NewBudget, Refusal } from "../src/interface/http-api.generated.ts";
+import type { Budget, EpicFinished, ErrorAnswer, FinishedEpic, NewBudget, Refusal } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
 import { Serving, type Overview } from "./serving.ts";
 import { T3CodeStandIn } from "./stand-ins/t3code.ts";

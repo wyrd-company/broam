@@ -1,4 +1,4 @@
-import type { KnownProvider, PoolId } from "../interface/http-api.generated.ts";
+import type { KnownProvider, PoolId } from "../interface/v0-2/http-api.generated.ts";
 
 /** A time in Unix seconds. */
 export type Seconds = number;

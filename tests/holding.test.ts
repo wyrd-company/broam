@@ -6,7 +6,8 @@ import { Holding } from "./holding.ts";
 import { until } from "./until.ts";
 
 const AGENTS = ["claude-code", "codex", "antigravity"] as const;
-const REASON = { "claude-code": "Storefront has no share of Claude's week", codex: "Storefront has no share of Codex's week", antigravity: "Storefront has no share of the week for Antigravity's Gemini models" } as const;
+/** Said alike for every provider, because a budget has one share of all of them. */
+const REASON = "Storefront has no rolling share";
 
 suite("a thread whose budget is used", { concurrency: 6 }, () => {
   for (const agent of AGENTS) {
@@ -18,10 +19,10 @@ suite("a thread whose budget is used", { concurrency: 6 }, () => {
       const { failure } = await desk.over("new", first);
       // T3 Code shows the limit, until when, and why, which Claude Code says in the conversation. Codex hides why.
       assert.equal(failure!.class, "usage_limit");
-      assert.equal((desk.said.get(first) ?? failure!.message).includes(REASON[agent]), agent !== "codex");
+      assert.equal((desk.said.get(first) ?? failure!.message).includes(REASON), agent !== "codex");
       await broam.isHeld("new");
       const [held] = await broam.held();
-      assert.deepEqual([held!.title, held!.budget, held!.state, held!.reasons.map(({ text }) => text)], ["new", "storefront", "waiting", [REASON[agent]]]);
+      assert.deepEqual([held!.title, held!.budget, held!.state, held!.reasons.map(({ text }) => text)], ["new", "storefront", "waiting", [REASON]]);
       const resets = Date.parse(held!.reopens!.at);
       assert.ok(failure!.resetsAt! >= resets - 2000 && failure!.resetsAt! <= resets + 60_000, `${failure!.resetsAt! - resets}`);
       assert.deepEqual([desk.antigravity, broam.asked("new", agent)], [[], agent === "antigravity" ? [] : ["refused"]]);
@@ -171,7 +172,7 @@ suite("a thread whose budget is used", { concurrency: 6 }, () => {
 
     const wake = await desk.wake("wakes");
     assert.equal((await desk.over("wakes", wake)).status, "completed");
-    assert.match(desk.notes.get(wake)!, /^This thread has to wait until \d{4}-\d\d-\d\d \d\d:\d\d UTC: Storefront has no share of the week for Antigravity's Gemini models\. Start nothing and use no tools now\./u);
+    assert.match(desk.notes.get(wake)!, /^This thread has to wait: Storefront has no rolling share\. Start nothing and use no tools now\./u);
     assert.equal(desk.hooks.filter((one) => one === "begin wakes").length, 2, "ending a wake would begin it again");
     await broam.isHeld("wakes");
     await broam.open();

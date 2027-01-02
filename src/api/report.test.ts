@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Stood } from "../budgets/settling.ts";
-import type { ReportPayload, ReportRow } from "../interface/http-api.generated.ts";
+import type { ReportPayload, ReportRow } from "../interface/v0-2/http-api.generated.ts";
 import { WEEK, type Limit } from "../pools/types.ts";
 import type { ChargedIn, FinishedPeriod } from "../store/store.ts";
 import { report } from "./report.ts";

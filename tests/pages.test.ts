@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, suite, test } from "node:test";
 
-import type { AdmittedStart, NewBudget, PeopleActions } from "../src/interface/http-api.generated.ts";
+import type { AdmittedStart, NewBudget, PeopleActions } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, MINUTE, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Store } from "../src/store/store.ts";

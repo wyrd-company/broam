@@ -3,31 +3,26 @@ import { randomUUID } from "node:crypto";
 import { after, suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { Budgets } from "../src/budgets/budgets.ts";
-import { Counting } from "../src/budgets/counting.ts";
-import type { AdmittedDelegation, AdmittedStart, ErrorAnswer, StartAnswer, StartId, StartRequest } from "../src/interface/http-api.generated.ts";
-import { Labels } from "../src/labels/labels.ts";
-import { Pools } from "../src/pools/pools.ts";
+import type { AdmittedDelegation, AdmittedStart, ErrorAnswer, StartAnswer, StartId, StartRequest } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Store } from "../src/store/store.ts";
 import { TurnStore } from "../src/store/turn-store.ts";
 import { AFTER_ASK_CARRY_ON, OVERRIDE_AFTER_ASK_CARRY_ON } from "../src/turns/need.ts";
 import { isPersonMessage } from "../src/turns/origin.ts";
-import { purposesOf } from "../src/workspaces/whose.ts";
 import { Holding } from "./holding.ts";
 import { Serving } from "./serving.ts";
 import type { Agent, Desk } from "./stand-ins/desk.ts";
 import { latestExecuted } from "./stand-ins/t3code.ts";
 import { MONDAY } from "./told.ts";
 import { until } from "./until.ts";
+import { wired } from "./wired.ts";
 
 /** How many sequences are played in each suite. `SEQUENCES=20 node --test tests/random-starts.test.ts` plays more. */
 const SEQUENCES = Number(process.env["SEQUENCES"] ?? 4);
 const FIRST = Number(process.env["SEED"] ?? 1);
 
 const AGENTS = ["claude-code", "codex", "antigravity"] as const;
-const POOL_OF: Record<Agent, string> = { "claude-code": "claude/7d", codex: "codex/7d", antigravity: "antigravity/gemini-weekly" };
 const MODEL_OF: Record<Agent, { readonly "provider-instance": string; readonly model: string }> = {
   "claude-code": { "provider-instance": "claudeAgent", model: "claude-opus-5-6" },
   codex: { "provider-instance": "codex", model: "gpt-6.2-sol" },
@@ -81,7 +76,7 @@ suite("random live play of starts with people's turns, held threads, overrides, 
 });
 
 suite("combined random live play of starts, questions, moves, grants, queues, restarts, and lost answers", { concurrency: 4 }, () => {
-  const hit = { starts: 0, delegated: 0, questions: 0, carriedOn: 0, moves: 0, grants: 0, t3cStartOnOwed: 0, secondStartBeforeCarryOn: 0, cancelledPrepRestart: 0, lateHistoryRecount: 0, looksBeforeHook: 0, looksAfterHook: 0, slowBoundaryReads: 0 };
+  const hit = { starts: 0, delegated: 0, questions: 0, carriedOn: 0, moves: 0, grants: 0, t3cStartOnOwed: 0, secondStartBeforeCarryOn: 0, cancelledPrepRestart: 0, lateHistory: 0, looksBeforeHook: 0, looksAfterHook: 0, slowBoundaryReads: 0 };
   for (let seed = FIRST; seed < FIRST + SEQUENCES; seed++) {
     const skew = Math.round((randomOf(seed * 131 + 53)() * 2 - 1) * 30_000);
     test(
@@ -103,7 +98,7 @@ suite("combined random live play of starts, questions, moves, grants, queues, re
       assert.ok(hit.t3cStartOnOwed > 0, `expected t3c default start on owed thread in combined play (got ${JSON.stringify(hit)})`);
       assert.ok(hit.secondStartBeforeCarryOn > 0, `expected second start between question and carry-on in combined play (got ${JSON.stringify(hit)})`);
       assert.ok(hit.cancelledPrepRestart > 0, `expected cancelled preparation across restart in combined play (got ${JSON.stringify(hit)})`);
-      assert.ok(hit.lateHistoryRecount > 0, `expected late-history interval recount check in combined play (got ${JSON.stringify(hit)})`);
+      assert.ok(hit.lateHistory > 0, `expected late history of a question in combined play (got ${JSON.stringify(hit)})`);
       assert.ok(hit.looksBeforeHook > 0, `expected thread inspections before hooks in combined play (got ${JSON.stringify(hit)})`);
       assert.ok(hit.looksAfterHook > 0, `expected thread inspections after hooks in combined play (got ${JSON.stringify(hit)})`);
       assert.ok(hit.slowBoundaryReads > 0, `expected multi-second reads across interval boundaries in combined play (got ${JSON.stringify(hit)})`);
@@ -132,11 +127,20 @@ interface ManualStart {
   reservedPool: "claude/7d" | "codex/7d" | null;
 }
 
+/** US dollars that one percent of either week takes, so that combined capacity is 200 times that. */
+const RATE = 10;
+const CAPACITY = 200 * RATE;
+/** What a start is expected to use: half a percent of combined capacity. */
+const EXPECTED = CAPACITY / 200;
+/** How many US dollars what Broam has counted and what this play knows can be apart, as readings and intervals come in between. */
+const APART = 4;
+type Owner = "alpha" | "beta" | "gamma";
+
 async function playManual(seed: number, random: Random): Promise<void> {
   const one = <Value>(...items: readonly Value[]): Value => items[Math.floor(random() * items.length)]!;
   const netRng = randomOf(seed * 31 + 53);
   const xolotlSkew = Math.round((netRng() * 2 - 1) * 30_000);
-  const startAt = MONDAY + 5 * DAY + 12 * HOUR;
+  const startAt = MONDAY + 2 * DAY;
   let resetsAt = MONDAY + WEEK;
   const srv = await Serving.start(false, (s) => {
     s.clock.now = startAt;
@@ -153,7 +157,9 @@ async function playManual(seed: number, random: Random): Promise<void> {
     await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
     await srv.change("budget.add", { budget: { name: "Beta", product: null, share: 30, covers: [] } });
     await srv.change("budget.add", { budget: { name: "Gamma", product: null, share: 10, covers: [] } });
-    await srv.change("lending.save", { budget: "unassigned", lends: false });
+    await srv.learn(RATE);
+    // Only Beta lends, and only while this play has it do so.
+    for (const budget of ["unassigned", "alpha", "beta", "gamma"]) await srv.change("lending.save", { budget, lends: false });
     for (const owner of ["alpha", "beta", "gamma"] as const) {
       for (const provider of ["claude", "codex"] as const) {
         const id = `${owner}-seed-${provider}`;
@@ -163,6 +169,12 @@ async function playManual(seed: number, random: Random): Promise<void> {
     }
 
     const usedByProvider = { claude: 0, codex: 0 };
+    /** Everything that was used, with the conversation that used it, in US dollars. */
+    const ledger: { readonly at: Seconds; readonly session: string; readonly usd: number }[] = [];
+    const shares: Record<Owner, number> = { alpha: 10, beta: 30, gamma: 10 };
+    let betaLends = false;
+    /** Nobody here knows whose the use before is once a workspace had to join again. */
+    let isBlind = false;
     const advanceWithWork = async (intervals: number, work: readonly { readonly provider: "claude" | "codex"; readonly session: string; readonly percent: number }[]): Promise<void> => {
       for (let i = 0; i < intervals; i++) {
         const intervalStart = Math.floor(srv.clock.now / INTERVAL) * INTERVAL;
@@ -175,15 +187,16 @@ async function playManual(seed: number, random: Random): Promise<void> {
             provider: item.provider,
             session: sessionDigest(agent, item.session),
             model: item.provider === "claude" ? "claude-opus-5-6" : "gpt-6.2-sol",
-            price: share * 10,
+            price: share * RATE,
           });
+          ledger.push({ at: intervalStart, session: item.session, usd: share * RATE });
           usedByProvider[item.provider] += share;
         }
         for (const provider of ["claude", "codex"] as const) {
           srv.xolotl.reads.push({
             at: intervalStart + INTERVAL - MINUTE,
             provider,
-            windows: [{ name: "7d", used: Math.floor(usedByProvider[provider] + 1e-9), resetsAt, length: WEEK }],
+            windows: [{ name: "7d", used: Math.round(usedByProvider[provider] * 1000) / 1000, resetsAt, length: WEEK }],
           });
         }
         srv.clock.now = intervalStart + INTERVAL;
@@ -191,15 +204,14 @@ async function playManual(seed: number, random: Random): Promise<void> {
       await srv.broam.look();
     };
 
-    // Seed 1 full day (288 intervals) ending at MONDAY + 3.5d so lending is active on both providers.
-    // Alpha is near its 10% limit on Claude (9.6%) and open on Codex (8.0%); Beta has spare on both; Gamma is near limit on Codex (9.6%).
+    // A day of use on both providers. Of their $200 each Alpha has used $192 and Gamma $196, so that one start each fills them, and Beta $220 of its $600.
     await advanceWithWork(DAY / INTERVAL, [
-      { provider: "claude", session: "alpha-seed-claude", percent: 9.6 },
+      { provider: "claude", session: "alpha-seed-claude", percent: 10.1 },
       { provider: "claude", session: "beta-seed-claude", percent: 11.0 },
-      { provider: "claude", session: "gamma-seed-claude", percent: 8.4 },
-      { provider: "codex", session: "alpha-seed-codex", percent: 8.0 },
+      { provider: "claude", session: "gamma-seed-claude", percent: 9.6 },
+      { provider: "codex", session: "alpha-seed-codex", percent: 9.1 },
       { provider: "codex", session: "beta-seed-codex", percent: 11.0 },
-      { provider: "codex", session: "gamma-seed-codex", percent: 9.6 },
+      { provider: "codex", session: "gamma-seed-codex", percent: 10 },
     ]);
     await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread"].length === 0));
 
@@ -214,21 +226,31 @@ async function playManual(seed: number, random: Random): Promise<void> {
     const wrong: string[] = [];
     const story: string[] = [];
 
-    const readBudgetState = async (owner: "alpha" | "beta" | "gamma", pool: "claude/7d" | "codex/7d"): Promise<{ readonly share: number; readonly used: number; readonly state: string; readonly openNow: number }> => {
-      const ov = await srv.overview();
-      const entry = ov.division.budgets.find((b) => b.id === owner)!.pools.find((p) => p.pool === pool)!.own;
-      return { share: entry.share, used: entry.used, state: entry.state, openNow: entry.loan?.["open-now"] ?? 0 };
+    const ownerOfSession = (session: string): Owner | undefined => {
+      const started = [...starts.values()].find(({ conv }) => conv === session);
+      return started?.owner ?? [...reusedThreads.values()].find(({ conv }) => conv === session)?.owner ?? (["alpha", "beta", "gamma"] as const).find((owner) => session.startsWith(`${owner}-seed`));
     };
-
-    const liveReservationsFor = (owner: "alpha" | "beta" | "gamma", pool: "claude/7d" | "codex/7d", excludeId?: StartId): number => {
+    /** What an owner used in the last seven days, in the intervals that are over. */
+    const spentBy = (owner: Owner): number => ledger.filter(({ at, session }) => at >= srv.clock.now - WEEK && at + INTERVAL <= srv.clock.now && ownerOfSession(session) === owner).reduce((sum, { usd }) => sum + usd, 0);
+    /** What is set aside for the starts of an owner: what each is expected to use without what its run used already. */
+    const setAsideFor = (owner: Owner): number => {
       let sum = 0;
       for (const item of starts.values()) {
-        if (item.id === excludeId || item.withdrawn || item.admitted === null || item.reservedPool !== pool || item.owner !== owner) continue;
+        if (item.withdrawn || item.admitted === null || item.reservedPool === null || item.owner !== owner) continue;
         if (item.begunAt === null && srv.clock.now >= (item.admittedAt ?? 0) + 10 * MINUTE) continue;
         if (item.endedAt !== null && Math.floor(item.endedAt / INTERVAL) * INTERVAL + INTERVAL <= srv.clock.now) continue;
-        sum += 0.5;
+        const used = item.conv === null ? 0 : ledger.filter(({ session, at }) => session === item.conv && at + INTERVAL <= srv.clock.now).reduce((total, { usd }) => total + usd, 0);
+        sum += Math.max(0, EXPECTED - used);
       }
       return sum;
+    };
+    /** What an owner has left of its share, and the most that can be borrowed, both in US dollars. */
+    const roomOf = (owner: Owner): { readonly own: number; readonly loan: number } => {
+      const left = (one: Owner): number => (shares[one] / 100) * CAPACITY - spentBy(one) - setAsideFor(one);
+      const owners = ["alpha", "beta", "gamma"] as const;
+      const loans = owners.reduce((sum, one) => sum + Math.max(0, -left(one)), 0);
+      const aboveReserve = 0.9 * CAPACITY - owners.reduce((sum, one) => sum + spentBy(one) + setAsideFor(one), 0);
+      return { own: left(owner), loan: betaLends ? Math.min(Math.max(0, left("beta")) / 2 - loans, aboveReserve) : 0 };
     };
 
     const registerAnswer = (req: StartRequest, owner: "alpha" | "beta" | "gamma", answer: StartAnswer): ManualStart => {
@@ -266,15 +288,10 @@ async function playManual(seed: number, random: Random): Promise<void> {
       return created;
     };
 
-    const checkNotClosed = async (owner: "alpha" | "beta" | "gamma", answer: StartAnswer, beforeState: Readonly<Record<"claude/7d" | "codex/7d", { readonly share: number; readonly used: number; readonly state: string; readonly openNow: number }>>, priorReserved: Readonly<Record<"claude/7d" | "codex/7d", number>>): Promise<void> => {
-      if (answer.status !== "admitted") return;
-      const pool = POOL_BY_INSTANCE[answer.model["provider-instance"]] as "claude/7d" | "codex/7d";
-      const snap = beforeState[pool];
-      // Oracle: admitted start must have had either share room (after prior reservations) OR positive loan room!
-      const shareRoom = snap.share - snap.used - priorReserved[pool];
-      if (snap.state === "closed" && shareRoom <= 0.15 && snap.openNow <= 0.05) {
-        wrong.push(`start ${answer.start} admitted on closed ${owner}/${pool} (share=${snap.share}, used=${snap.used}, priorRes=${priorReserved[pool]}, openNow=${snap.openNow})`);
-      }
+    const checkNotClosed = (owner: Owner, answer: StartAnswer, { own, loan }: ReturnType<typeof roomOf>): void => {
+      if (answer.status !== "admitted" || isBlind) return;
+      if (own <= -APART && loan <= -APART) wrong.push(`start ${answer.start} admitted for ${owner}, which has ${own.toFixed(2)} left and can borrow ${loan.toFixed(2)}`);
+      else if (!betaLends && own <= -APART) wrong.push(`start ${answer.start} admitted for ${owner}, which has ${own.toFixed(2)} left while nobody lends`);
     };
 
     const runManualStep = async (step: number): Promise<void> => {
@@ -293,6 +310,7 @@ async function playManual(seed: number, random: Random): Promise<void> {
         if (undone.result === undefined) {
           srv.token = (await srv.join()).token;
           for (const item of starts.values()) item.withdrawn = true;
+          isBlind = true;
         }
         removedChangeId = null;
         await until(() => srv.box.isFollowed);
@@ -301,17 +319,15 @@ async function playManual(seed: number, random: Random): Promise<void> {
       if (action === "new-start") {
         const owner = one("alpha", "gamma", "beta") as "alpha" | "beta" | "gamma";
         const models = one([MODEL_OF["claude-code"]], [MODEL_OF.codex], [MODEL_OF["claude-code"], MODEL_OF.codex], [MODEL_OF.codex, MODEL_OF["claude-code"]]);
-        const beforeState = { "claude/7d": await readBudgetState(owner, "claude/7d"), "codex/7d": await readBudgetState(owner, "codex/7d") };
-        const priorRes = { "claude/7d": liveReservationsFor(owner, "claude/7d"), "codex/7d": liveReservationsFor(owner, "codex/7d") };
+        const room = roomOf(owner);
         const req: StartRequest = { "request-id": `m-${++seq}`, owner, "work-type": "building", ...(random() < 0.3 ? { workflow: `wf-${one("a", "b")}` } : {}), models };
         const ans = await askStart(srv, req);
         registerAnswer(req, owner, ans);
-        await checkNotClosed(owner, ans, beforeState, priorRes);
+        checkNotClosed(owner, ans, room);
       } else if (action === "reused-thread-start") {
         // Run an earlier turn on a thread with real Xolotl usage in the current interval, then request a start reusing that thread!
         const owner = one("alpha", "gamma") as "alpha" | "gamma";
         const provider = one("claude", "codex") as "claude" | "codex";
-        const pool = provider === "claude" ? "claude/7d" : "codex/7d";
         const model = provider === "claude" ? MODEL_OF["claude-code"] : MODEL_OF.codex;
         const threadId = `reused-${owner}-${provider}`;
         const conv = `conv-${threadId}`;
@@ -347,14 +363,13 @@ async function playManual(seed: number, random: Random): Promise<void> {
           model: model.model,
           price: 1.5,
         });
+        ledger.push({ at: intStart, session: conv, usd: 1.5 });
         usedByProvider[provider] += 0.15;
-        const beforeState = { "claude/7d": await readBudgetState(owner, "claude/7d"), "codex/7d": await readBudgetState(owner, "codex/7d") };
-        const priorRes = { "claude/7d": liveReservationsFor(owner, "claude/7d"), "codex/7d": liveReservationsFor(owner, "codex/7d") };
+        const room = roomOf(owner);
         const req: StartRequest = { "request-id": `reuse-${++seq}`, owner, "work-type": "building", thread: threadId, models: [model] };
         const ans = await askStart(srv, req);
         registerAnswer(req, owner, ans);
-        await checkNotClosed(owner, ans, beforeState, priorRes);
-        void pool;
+        checkNotClosed(owner, ans, room);
       } else if (action === "slow-read-boundary") {
         // Delayed #inspectRunSpan read starting 1s before a 5-minute interval boundary and resolving after the boundary with a start's completed run:
         // must date the run's end at the post-answer time (>= boundary), never at the pre-read time (< boundary).
@@ -446,7 +461,7 @@ async function playManual(seed: number, random: Random): Promise<void> {
           item.runCount++;
           // Count interval ending at `boundary` right away and verify the start's runEndedAt stayed >= boundary (not dated to boundary - 1)!
           for (const p of ["claude", "codex"] as const) {
-            srv.xolotl.reads.push({ at: boundary - 1, provider: p, windows: [{ name: "7d", used: Math.floor(usedByProvider[p] + 1e-9), resetsAt, length: WEEK }] });
+            srv.xolotl.reads.push({ at: boundary - 1, provider: p, windows: [{ name: "7d", used: Math.round(usedByProvider[p] * 1000) / 1000, resetsAt, length: WEEK }] });
           }
           await srv.broam.look();
           await srv.halt();
@@ -473,23 +488,17 @@ async function playManual(seed: number, random: Random): Promise<void> {
       } else if (action === "concurrent-pair") {
         // Two starts racing at the exact same moment on a tight budget: verify they never double-take a single remaining room!
         const owner = one("alpha", "gamma") as "alpha" | "gamma";
-        const pool = owner === "alpha" ? "claude/7d" : "codex/7d";
-        const model = pool === "claude/7d" ? MODEL_OF["claude-code"] : MODEL_OF.codex;
-        const snap = await readBudgetState(owner, pool);
-        const prior = liveReservationsFor(owner, pool);
-        const req1: StartRequest = { "request-id": `race-${++seq}`, owner, "work-type": "building", models: [model] };
-        const req2: StartRequest = { "request-id": `race-${++seq}`, owner, "work-type": "building", models: [model] };
+        // One on each provider, because both take from the same share.
+        const { own, loan } = roomOf(owner);
+        const req1: StartRequest = { "request-id": `race-${++seq}`, owner, "work-type": "building", models: [MODEL_OF["claude-code"]] };
+        const req2: StartRequest = { "request-id": `race-${++seq}`, owner, "work-type": "building", models: [MODEL_OF.codex] };
         const [a1, a2] = await Promise.all([askStart(srv, req1), askStart(srv, req2)]);
         registerAnswer(req1, owner, a1);
         registerAnswer(req2, owner, a2);
         const admittedCount = [a1, a2].filter((x) => x.status === "admitted").length;
-        // If share room after prior reservations is strictly < 0.45% and openNow is 0, at most ONE can take the last slice!
-        const room = snap.share - snap.used - prior;
-        if (snap.openNow === 0 && room > 0 && room < 0.4 && admittedCount > 1) {
-          wrong.push(`double room given on ${owner}/${pool}: room=${room.toFixed(2)}, both concurrent starts admitted`);
-        }
-        if (snap.openNow === 0 && room <= -0.15 && admittedCount > 0) {
-          wrong.push(`closed room given on ${owner}/${pool}: room=${room.toFixed(2)}, ${admittedCount} admitted`);
+        if (!isBlind && (!betaLends || loan <= -APART)) {
+          if (own < EXPECTED - APART && admittedCount > 1) wrong.push(`double room given to ${owner}: ${own.toFixed(2)} left, and both of two starts admitted`);
+          if (own <= -APART && admittedCount > 0) wrong.push(`closed room given to ${owner}: ${own.toFixed(2)} left, ${admittedCount} admitted`);
         }
       } else if (action === "repeat-start") {
         const list = [...starts.values()].filter((s) => !s.withdrawn);
@@ -658,8 +667,8 @@ async function playManual(seed: number, random: Random): Promise<void> {
       } else if (action === "person-turn") {
         const owner = one("alpha", "gamma") as "alpha" | "gamma";
         const pool = one("claude/7d", "codex/7d") as "claude/7d" | "codex/7d";
-        const snap = await readBudgetState(owner, pool);
-        // Half the time reuse a thread that currently holds a start reservation on this owner/pool, to prove openNow never excludes a reservation for a person's turn!
+        const { own, loan } = roomOf(owner);
+        // Half the time on a thread for which a start has something set aside, which counts for a person's turn there as anywhere.
         const reservedOnPool = [...starts.values()].filter((s) => !s.withdrawn && s.admitted !== null && s.owner === owner && s.reservedPool === pool && (s.begunAt === null ? srv.clock.now < (s.admittedAt ?? 0) + 10 * MINUTE : s.endedAt === null));
         const threadId = reservedOnPool.length > 0 && random() < 0.5 ? one(...reservedOnPool).admitted!["thread-id"] : `person-${++seq}`;
         const conv = `conv-person-${++seq}`;
@@ -683,12 +692,10 @@ async function playManual(seed: number, random: Random): Promise<void> {
           "waits-for": 2000,
         });
         const isHeld = srv.xolotl.holds.held.includes(sessionDigest(agent, conv));
-        if (snap.state === "closed" && snap.openNow === 0 && !isHeld) {
-          wrong.push(`person turn on closed ${owner}/${pool} (thread=${threadId}) was not held (used=${snap.used}, share=${snap.share})`);
-        }
-        if (snap.used + 0.15 < snap.share && isHeld && threadId.startsWith("person-")) {
-          wrong.push(`person turn within share on ${owner}/${pool} was blocked by start reservations (used=${snap.used}, share=${snap.share})`);
-        }
+        // The thread of a start is its owner's from when its own run begins. What a person writes there before that has no budget.
+        const isOwners = threadId.startsWith("person-") || reservedOnPool.some(({ admitted, begunAt }) => admitted!["thread-id"] === threadId && begunAt !== null);
+        if (!isBlind && isOwners && own <= -APART && (!betaLends || loan <= -APART) && !isHeld) wrong.push(`a person's turn of ${owner} on ${pool} (${threadId}) was not held with ${own.toFixed(2)} left`);
+        if (!isBlind && isOwners && own >= APART && isHeld) wrong.push(`a person's turn of ${owner} on ${pool} (${threadId}) was held with ${own.toFixed(2)} left`);
         // End the person run cleanly so no stale running thread sits in T3 Code.
         srv.box.setThread({
           id: threadId,
@@ -705,13 +712,14 @@ async function playManual(seed: number, random: Random): Promise<void> {
         const work = [...activeRuns.values()].map(({ start: s, provider }) => ({ provider, session: s.conv!, percent: 0.2 }));
         await advanceWithWork(2, work);
       } else if (action === "toggle-lending") {
-        const lends = one(true, false);
+        const lends = one(true, false, false);
         await srv.change("lending.save", { budget: "beta", lends });
+        betaLends = lends;
       } else if (action === "adjust-share") {
         const owner = one("alpha", "gamma") as "alpha" | "gamma";
-        const pool = one("claude/7d", "codex/7d") as "claude/7d" | "codex/7d";
-        const share = one(9, 10, 11, 14);
-        await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: owner }, pool, share }] });
+        const share = one(8, 9, 10, 14);
+        await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: owner }, pool: null, share }] });
+        shares[owner] = share;
       } else if (action === "restart") {
         await srv.halt();
         // Verify invariants in TurnStore while halted: no active run ended early, and no queued/cancelled-before-start run created a span!
@@ -750,6 +758,7 @@ async function playManual(seed: number, random: Random): Promise<void> {
           if (undone.result === undefined) {
             srv.token = (await srv.join()).token;
             for (const item of starts.values()) item.withdrawn = true;
+            isBlind = true;
           }
           removedChangeId = null;
           await until(() => srv.box.isFollowed);
@@ -818,7 +827,8 @@ async function playManual(seed: number, random: Random): Promise<void> {
       const ts = new TurnStore(srv.dataDir());
       try {
         for (const snap of preCleanupSnapshot) {
-          if (ts.start(snap.id) !== null) wrong.push(`start ${snap.id} was not purged by 5-week cleanup`);
+          // One whose thread is held is kept, for when that goes on.
+          if (ts.start(snap.id) !== null && ts.wait(srv.box.id, snap.threadId) === null) wrong.push(`start ${snap.id} was not purged by 5-week cleanup`);
         }
       } finally {
         ts.close();
@@ -831,14 +841,11 @@ async function playManual(seed: number, random: Random): Promise<void> {
     starts.clear();
     await srv.change("shares.save", {
       changes: [
-        { target: { kind: "budget", budget: "alpha" }, pool: null, share: 15 },
-        { target: { kind: "budget", budget: "alpha" }, pool: "claude/7d", share: null },
-        { target: { kind: "budget", budget: "alpha" }, pool: "codex/7d", share: null },
-        { target: { kind: "budget", budget: "gamma" }, pool: null, share: 15 },
-        { target: { kind: "budget", budget: "gamma" }, pool: "claude/7d", share: null },
-        { target: { kind: "budget", budget: "gamma" }, pool: "codex/7d", share: null },
+        { target: { kind: "budget", budget: "alpha" }, pool: null, share: 2 },
+        { target: { kind: "budget", budget: "gamma" }, pool: null, share: 2 },
       ],
     });
+    [shares.alpha, shares.gamma, isBlind] = [2, 2, false];
     for (const snap of preCleanupSnapshot.slice(0, 4)) {
       const req: StartRequest = {
         "request-id": snap.requestId,
@@ -890,15 +897,7 @@ async function playManual(seed: number, random: Random): Promise<void> {
     await advanceWithWork(2, []);
     await srv.change("shares.save", {
       changes: [
-        { target: { kind: "budget", budget: "alpha" }, pool: null, share: 25 },
-        { target: { kind: "budget", budget: "alpha" }, pool: "claude/7d", share: null },
-        { target: { kind: "budget", budget: "alpha" }, pool: "codex/7d", share: null },
-        { target: { kind: "budget", budget: "gamma" }, pool: null, share: 25 },
-        { target: { kind: "budget", budget: "gamma" }, pool: "claude/7d", share: null },
-        { target: { kind: "budget", budget: "gamma" }, pool: "codex/7d", share: null },
-        { target: { kind: "budget", budget: "beta" }, pool: null, share: 25 },
-        { target: { kind: "budget", budget: "beta" }, pool: "claude/7d", share: null },
-        { target: { kind: "budget", budget: "beta" }, pool: "codex/7d", share: null },
+        ...["alpha", "beta", "gamma"].map((budget) => ({ target: { kind: "budget", budget } as const, pool: null, share: 25 })),
       ],
     });
     for (const item of starts.values()) {
@@ -914,6 +913,64 @@ async function playManual(seed: number, random: Random): Promise<void> {
     assert.deepEqual(wrong, [], `manual oracle violations:\n${wrong.join("\n")}\nStory:\n${story.join("\n")}`);
   } finally {
     await srv.stop();
+  }
+}
+
+type LiveOwner = "storefront" | "storefront/checkout";
+const LIVE_OWNERS = ["storefront", "storefront/checkout"] as const;
+const PROVIDER_OF = { "claude-code": "claude", codex: "codex", antigravity: "antigravity" } as const satisfies Record<Agent, string>;
+
+/** What a play closes and opens: a budget for every provider, and a provider for every budget, as its limit for five hours fills and resets. */
+class Gates {
+  readonly #broam: Holding;
+  readonly #share: number;
+  readonly #owners: Record<LiveOwner, number | null> = { storefront: null, "storefront/checkout": null };
+  readonly #agents: Record<Agent, number | null> = { "claude-code": null, codex: null, antigravity: null };
+
+  constructor(broam: Holding, share: number) {
+    this.#broam = broam;
+    this.#share = share;
+  }
+
+  /** Since when nothing of an owner may begin with a coding agent, or `null` while it may. */
+  closedSince(owner: LiveOwner, agent: Agent): number | null {
+    const times = [this.#owners[owner], this.#agents[agent]].filter((at) => at !== null);
+    return times.length === 0 ? null : Math.min(...times);
+  }
+  /** The same for whatever a thread counts for. */
+  closedForAll(agent: Agent): number | null {
+    const times = LIVE_OWNERS.map((owner) => this.closedSince(owner, agent));
+    return times.includes(null) ? null : Math.max(...times.map((at) => at!));
+  }
+
+  async setOwner(owner: LiveOwner, open: boolean): Promise<void> {
+    if (open) this.#owners[owner] = null;
+    const [own, epic] = LIVE_OWNERS.map((one) => ((one === owner ? open : this.#owners[one] === null) ? this.#share : 0)) as [number, number];
+    const product = { target: { kind: "budget" as const, budget: "storefront" }, pool: null, share: own + epic };
+    const child = { target: { kind: "budget" as const, budget: "storefront/checkout" }, pool: null, share: epic };
+    await this.#broam.serving.change("shares.save", { changes: open ? [product, child] : [child, product] });
+    if (!open) this.#owners[owner] ??= Date.now();
+  }
+
+  async setAgent(agent: Agent, open: boolean): Promise<void> {
+    if (open) this.#agents[agent] = null;
+    await this.#broam.fillShort(PROVIDER_OF[agent], !open);
+    if (!open) this.#agents[agent] ??= Date.now();
+  }
+
+  /** Closes what is open of everything that there is, or opens it. */
+  async toggle(one: <Value>(...items: readonly Value[]) => Value): Promise<void> {
+    if (one(true, false)) {
+      const owner = one(...LIVE_OWNERS);
+      await this.setOwner(owner, this.#owners[owner] !== null);
+    } else {
+      const agent = one(...AGENTS);
+      await this.setAgent(agent, this.#agents[agent] !== null);
+    }
+  }
+  async openAll(): Promise<void> {
+    for (const agent of AGENTS) await this.setAgent(agent, true);
+    for (const owner of LIVE_OWNERS) await this.setOwner(owner, true);
   }
 }
 
@@ -959,10 +1016,7 @@ async function playLive(seed: number, random: Random, broam: Holding, desk: Desk
   desk.open("orch-1", "claude-code");
   const personIds = ["p-claude", "p-codex", "orch-1"];
 
-  const closedAt: Record<"storefront" | "storefront/checkout", Record<Agent, number | null>> = {
-    storefront: { "claude-code": null, codex: null, antigravity: null },
-    "storefront/checkout": { "claude-code": null, codex: null, antigravity: null },
-  };
+  const gates = new Gates(broam, 10);
   let isMeasuredOnly = false;
   let removedChangeId: string | null = null;
   let overrideId: string | null = null;
@@ -978,45 +1032,13 @@ async function playLive(seed: number, random: Random, broam: Holding, desk: Desk
       const targetInst = sent.modelSelection?.instanceId ?? desk.model(sent.threadId).instance;
       const targetAgent = AGENT_BY_INSTANCE[targetInst];
       if (targetAgent !== undefined) {
-        const bothClosed = closedAt.storefront[targetAgent] !== null && closedAt["storefront/checkout"][targetAgent] !== null;
-        const since = bothClosed ? Math.max(closedAt.storefront[targetAgent]!, closedAt["storefront/checkout"][targetAgent]!) : null;
+        const since = gates.closedForAll(targetAgent);
         if (since !== null && Date.now() - since > 250) {
           wrong.push(`Broam dispatched ${sent.commandId} to closed ${targetAgent}`);
         }
       }
     }
     return take(sent);
-  };
-
-  const syncClosed = async (agent: Agent): Promise<void> => {
-    const ov = await serving.overview();
-    for (const owner of ["storefront", "storefront/checkout"] as const) {
-      const ownShare = ov.division.budgets.find((b) => b.id === owner)!.pools.find((p) => p.pool === POOL_OF[agent])!.own.share;
-      if (ownShare > 0) closedAt[owner][agent] = null;
-      else closedAt[owner][agent] ??= Date.now();
-    }
-  };
-
-  const setShare = async (owner: "storefront" | "storefront/checkout", agent: Agent, open: boolean): Promise<void> => {
-    if (open) closedAt[owner][agent] = null;
-    if (owner === "storefront") {
-      // Setting storefront's own slice requires keeping checkout <= storefront.
-      const ov = await serving.overview();
-      const ck = ov.division.budgets.find((b) => b.id === "storefront/checkout")!.pools.find((p) => p.pool === POOL_OF[agent])!.share;
-      await serving.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: POOL_OF[agent], share: open ? ck + 10 : ck }] });
-    } else {
-      const ov = await serving.overview();
-      const sf = ov.division.budgets.find((b) => b.id === "storefront")!.pools.find((p) => p.pool === POOL_OF[agent])!.share;
-      const sfOwn = ov.division.budgets.find((b) => b.id === "storefront")!.pools.find((p) => p.pool === POOL_OF[agent])!.own.share;
-      const desired = open ? 10 : 0;
-      const sfTarget = desired + (sfOwn > 0 ? 10 : 0);
-      // Preserve storefront's own slice when opening or closing its epic (raise parent before child; shrink child before parent).
-      const parentChange = { target: { kind: "budget" as const, budget: "storefront" }, pool: POOL_OF[agent], share: sfTarget };
-      const childChange = { target: { kind: "budget" as const, budget: "storefront/checkout" }, pool: POOL_OF[agent], share: desired };
-      await serving.change("shares.save", { changes: open ? [parentChange, childChange] : [childChange, parentChange] });
-      void sf;
-    }
-    await syncClosed(agent);
   };
 
   const calm = (): void => {
@@ -1059,10 +1081,7 @@ async function playLive(seed: number, random: Random, broam: Holding, desk: Desk
     if (removedChangeId !== null && step !== "remove-undo") await restoreWorkspace();
 
     if (step === "toggle-pool") {
-      const owner = one("storefront", "storefront/checkout") as "storefront" | "storefront/checkout";
-      const agent = one(...AGENTS);
-      const open = closedAt[owner][agent] !== null;
-      await setShare(owner, agent, open);
+      await gates.toggle(one);
     } else if (step === "post-start" || step === "post-delegated") {
       const delegated = step === "post-delegated";
       const owner = delegated ? "storefront" : one("storefront", "storefront/checkout");
@@ -1082,8 +1101,8 @@ async function playLive(seed: number, random: Random, broam: Holding, desk: Desk
       const ans = await askStart(serving, body);
       if (ans.status === "admitted" && !isMeasuredOnly) {
         const chosenAgent = AGENT_BY_INSTANCE[ans.model["provider-instance"]]!;
-        const closed = closedAt[owner][chosenAgent];
-        const coveredByOverride = delegated && overrideId !== null && chosenAgent === "claude-code";
+        const closed = gates.closedSince(owner, chosenAgent);
+        const coveredByOverride = delegated && overrideId !== null;
         if (closed !== null && !coveredByOverride && Date.now() - closed > 200) {
           wrong.push(`start ${ans.start} admitted on closed ${owner}/${chosenAgent} without override`);
         }
@@ -1265,10 +1284,7 @@ async function playLive(seed: number, random: Random, broam: Holding, desk: Desk
     await serving.change("workspace.hold", { workspace: box.id, held: true });
     isMeasuredOnly = false;
   }
-  for (const agent of AGENTS) {
-    await setShare("storefront/checkout", agent, true);
-    await setShare("storefront", agent, true);
-  }
+  await gates.openAll();
   await until(() => box.isFollowed);
 
   // Every non-withdrawn start must now be admitted!
@@ -1386,7 +1402,7 @@ async function playCombined(
   random: Random,
   broam: Holding,
   desk: Desk,
-  hit: { starts: number; delegated: number; questions: number; carriedOn: number; moves: number; grants: number; t3cStartOnOwed: number; secondStartBeforeCarryOn: number; cancelledPrepRestart: number; lateHistoryRecount: number; looksBeforeHook: number; looksAfterHook: number; slowBoundaryReads: number },
+  hit: { starts: number; delegated: number; questions: number; carriedOn: number; moves: number; grants: number; t3cStartOnOwed: number; secondStartBeforeCarryOn: number; cancelledPrepRestart: number; lateHistory: number; looksBeforeHook: number; looksAfterHook: number; slowBoundaryReads: number },
 ): Promise<void> {
   const { serving } = broam;
   const { box } = serving;
@@ -1434,10 +1450,7 @@ async function playCombined(
   desk.nextReply = (_t, _r, note) =>
     note?.includes("model requests") ? one("2-4 requests: finish the patch", "1 request: quick fix", "not sure") : undefined;
 
-  const closedAt: Record<"storefront" | "storefront/checkout", Record<Agent, number | null>> = {
-    storefront: { "claude-code": null, codex: null, antigravity: null },
-    "storefront/checkout": { "claude-code": null, codex: null, antigravity: null },
-  };
+  const gates = new Gates(broam, 15);
   let isMeasuredOnly = false;
   let removedChangeId: string | null = null;
   let rejoinedOnce = false;
@@ -1468,40 +1481,13 @@ async function playCombined(
       const targetInst = sent.modelSelection?.instanceId ?? desk.model(sent.threadId).instance;
       const targetAgent = AGENT_BY_INSTANCE[targetInst];
       if (targetAgent !== undefined) {
-        const bothClosed = closedAt.storefront[targetAgent] !== null && closedAt["storefront/checkout"][targetAgent] !== null;
-        const since = bothClosed ? Math.max(closedAt.storefront[targetAgent]!, closedAt["storefront/checkout"][targetAgent]!) : null;
+        const since = gates.closedForAll(targetAgent);
         if (since !== null && Date.now() - since > 250) {
           wrong.push(`Broam dispatched ${sent.commandId} to closed ${targetAgent}`);
         }
       }
     }
     return take(sent);
-  };
-
-  const syncClosed = async (agent: Agent): Promise<void> => {
-    const ov = await serving.overview();
-    for (const owner of ["storefront", "storefront/checkout"] as const) {
-      const ownShare = ov.division.budgets.find((b) => b.id === owner)!.pools.find((p) => p.pool === POOL_OF[agent])!.own.share;
-      if (ownShare > 0) closedAt[owner][agent] = null;
-      else closedAt[owner][agent] ??= Date.now();
-    }
-  };
-
-  const setShare = async (owner: "storefront" | "storefront/checkout", agent: Agent, open: boolean): Promise<void> => {
-    if (open) closedAt[owner][agent] = null;
-    const ov = await serving.overview();
-    if (owner === "storefront") {
-      const ck = ov.division.budgets.find((b) => b.id === "storefront/checkout")!.pools.find((p) => p.pool === POOL_OF[agent])!.share;
-      await serving.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: POOL_OF[agent], share: open ? ck + 15 : ck }] });
-    } else {
-      const sfOwn = ov.division.budgets.find((b) => b.id === "storefront")!.pools.find((p) => p.pool === POOL_OF[agent])!.own.share;
-      const desired = open ? 15 : 0;
-      const sfTarget = desired + (sfOwn > 0 ? 15 : 0);
-      const parentChange = { target: { kind: "budget" as const, budget: "storefront" }, pool: POOL_OF[agent], share: sfTarget };
-      const childChange = { target: { kind: "budget" as const, budget: "storefront/checkout" }, pool: POOL_OF[agent], share: desired };
-      await serving.change("shares.save", { changes: open ? [parentChange, childChange] : [childChange, parentChange] });
-    }
-    await syncClosed(agent);
   };
 
   const calm = (): void => {
@@ -1578,7 +1564,7 @@ async function playCombined(
   };
 
   // Start with Claude closed on Storefront and hold p-claude immediately so questions, moves, grants, and starts meet right away.
-  await setShare("storefront", "claude-code", false);
+  await gates.setAgent("claude-code", false);
   const initialHeld = desk.send("p-claude");
   assert.equal((await desk.over("p-claude", initialHeld)).failure?.class, "usage_limit");
   await broam.isHeld("p-claude");
@@ -1609,9 +1595,9 @@ async function playCombined(
     starts.set(t3cReq, { requestId: t3cReq, id: t3cAns.start, owner: "storefront", delegated: false, reusedThread: "p-claude", models: [MODEL_OF.codex], admitted: t3cAns, withdrawn: false, launched: true, threadId: "p-claude" });
     const t3cRun = desk.send("p-claude", { messageId: t3cAns["message-id"], model: { instance: "codex", model: "gpt-6.2-sol" } });
     assert.equal((await desk.over("p-claude", t3cRun)).status, "completed");
-    await setShare("storefront", "claude-code", true);
+    await gates.setAgent("claude-code", true);
     await until(() => desk.runs("p-claude").some((r) => r.message.startsWith("broam:asked:") && r.endedAt !== null));
-    await setShare("storefront", "claude-code", false);
+    await gates.setAgent("claude-code", false);
   } else if (opening === 2) {
     // Held thread -> person thread.move to Codex, plus a cancelled preparation across a restart (r5093405197).
     const view = await serving.person("thread", { thread: { workspace: box.id, thread: "p-claude" } });
@@ -1648,10 +1634,10 @@ async function playCombined(
       hit.cancelledPrepRestart++;
     }
   } else if (opening === 3) {
-    // Multi-provider Start A [Claude, Codex] -> run -> hold -> need.ask -> intervening Start B [Claude, Antigravity] finishes -> carry-on held on Claude MUST NOT auto-move to Start B's Antigravity, and moves to Start A's Codex!
-    await setShare("storefront", "claude-code", true);
-    await setShare("storefront", "codex", false);
-    await setShare("storefront", "antigravity", false);
+    // Multi-provider Start A [Claude, Codex] -> run -> hold -> need.ask -> intervening Start B [Claude, Antigravity] finishes -> the held carry-on stays on its provider, whatever opens elsewhere, and goes on there.
+    await gates.setAgent("claude-code", true);
+    await gates.setAgent("codex", false);
+    await gates.setAgent("antigravity", false);
     const reqId = `comb-open-${++seq}`;
     const models = [MODEL_OF["claude-code"], MODEL_OF.codex];
     const ans = await askStart(serving, { "request-id": reqId, owner: "storefront", "work-type": "building", models });
@@ -1669,7 +1655,7 @@ async function playCombined(
       const v = await serving.asked("thread", { thread: { workspace: box.id, thread: tid } });
       return v.result !== undefined && v.result.used.some((u) => u.thread > 0);
     });
-    await setShare("storefront", "claude-code", false);
+    await gates.setAgent("claude-code", false);
     const heldFollow = desk.resume(tid);
     assert.equal((await desk.over(tid, heldFollow)).failure?.class, "usage_limit");
     await broam.isHeld(tid);
@@ -1695,7 +1681,7 @@ async function playCombined(
       }
       return {};
     };
-    await setShare("storefront", "antigravity", true);
+    await gates.setAgent("antigravity", true);
     const reqB = `comb-open-b-${++seq}`;
     const modelsB = [MODEL_OF["claude-code"], MODEL_OF.antigravity];
     const ansB = await askStart(serving, { "request-id": reqB, owner: "storefront", "work-type": "building", thread: tid, models: modelsB });
@@ -1705,28 +1691,27 @@ async function playCombined(
     starts.set(reqB, { requestId: reqB, id: ansB.start, owner: "storefront", delegated: false, reusedThread: tid, models: modelsB, admitted: ansB, withdrawn: false, launched: true, threadId: tid });
     const runB = desk.send(tid, { messageId: ansB["message-id"], createdBy: "agent", model: { instance: "antigravity", model: "gemini-3.8-flash" } });
     assert.equal((await desk.over(tid, runB)).status, "completed");
-    await setShare("storefront", "antigravity", false);
+    await gates.setAgent("antigravity", false);
     if (!sawCarry) {
-      await setShare("storefront", "claude-code", true);
+      await gates.setAgent("claude-code", true);
       await until(() => sawCarry, 10_000);
-      await setShare("storefront", "claude-code", false);
+      await gates.setAgent("claude-code", false);
     }
     holdCarry.resolve();
     desk.onDispatchedScript = undefined;
     await until(() => desk.runs(tid).some((r) => r.message.startsWith("broam:asked:") && r.endedAt !== null), 10_000);
     await broam.isHeld(tid);
-    // Open ONLY Antigravity (Start B's choice) — carry-on MUST NOT move to Antigravity; then open Codex (Start A's choice) -> moves to Codex!
-    if (desk.model(tid).instance !== "antigravity") {
-      await setShare("storefront", "antigravity", true);
-      await sleep(200);
-      await serving.broam.look();
-      if (desk.dispatched.some((d) => d.threadId === tid && d.commandId.startsWith("broam:auto-move:") && d.modelSelection?.instanceId === "antigravity")) {
-        wrong.push(`${tid}: carry-on illegally auto-moved to Start B's Antigravity provider`);
-      }
-      await setShare("storefront", "antigravity", false);
-    }
-    await setShare("storefront", "codex", true);
-    await until(() => desk.dispatched.some((d) => d.threadId === tid && d.commandId.startsWith("broam:auto-move:") && d.modelSelection?.instanceId === "codex"), 10_000);
+    // Broam moves nothing by itself: what opens elsewhere leaves it where it is, and its own provider has it go on.
+    const stays = desk.model(tid).instance;
+    const others = AGENTS.filter((agent) => MODEL_OF[agent]["provider-instance"] !== stays);
+    const sentBefore = desk.dispatched.length;
+    for (const agent of others) await gates.setAgent(agent, true);
+    await sleep(200);
+    await serving.broam.look();
+    const moved = desk.dispatched.slice(sentBefore).filter(({ threadId }) => threadId === tid);
+    if (moved.length > 0) wrong.push(`${tid}: went on elsewhere by itself with ${moved.map(({ commandId }) => commandId).join(", ")}`);
+    await gates.setAgent(AGENT_BY_INSTANCE[stays]!, true);
+    await until(() => desk.dispatched.slice(sentBefore).some(({ threadId }) => threadId === tid), 10_000);
     await until(() => desk.runs(tid).every((r) => r.endedAt !== null), 10_000);
     hit.secondStartBeforeCarryOn++;
   } else {
@@ -1771,7 +1756,8 @@ async function playCombined(
       box.listTakes = () => 0;
       box.readTakes = () => [0, 0];
       await until(() => box.isFollowed, 5000);
-      await setShare("storefront", "claude-code", true);
+      await gates.setOwner("storefront", true);
+      await gates.setAgent("claude-code", true);
       const tid = `comb-slow-b-${seed}-${++seq}`;
       const conv = `conv-${tid}`;
       const prevBeganMs = Date.now() - 5000;
@@ -1895,9 +1881,7 @@ async function playCombined(
     if (step === "slow-read-boundary") {
       await runSlowBoundaryRead();
     } else if (step === "toggle-pool") {
-      const owner = one("storefront", "storefront/checkout") as "storefront" | "storefront/checkout";
-      const agent = one(...AGENTS);
-      await setShare(owner, agent, closedAt[owner][agent] !== null);
+      await gates.toggle(one);
     } else if (step === "post-concurrent-pair") {
       const owner = one("storefront", "storefront/checkout") as "storefront" | "storefront/checkout";
       const models = one([MODEL_OF["claude-code"]], [MODEL_OF.codex], [MODEL_OF["claude-code"], MODEL_OF.codex]);
@@ -1907,7 +1891,7 @@ async function playCombined(
       for (const [req, ans] of [[req1, a1], [req2, a2]] as const) {
         if (ans.status === "admitted" && !isMeasuredOnly && activeOverrides.size === 0 && Date.now() - overrideClearedAt > 250) {
           const chosenAgent = AGENT_BY_INSTANCE[ans.model["provider-instance"]]!;
-          const closed = closedAt[owner][chosenAgent];
+          const closed = gates.closedSince(owner, chosenAgent);
           if (closed !== null && Date.now() - closed > 250) {
             wrong.push(`concurrent start ${ans.start} admitted on closed ${owner}/${chosenAgent} without override`);
           }
@@ -1944,7 +1928,7 @@ async function playCombined(
       const ans = await askStart(serving, body);
       if (ans.status === "admitted" && !isMeasuredOnly && activeOverrides.size === 0 && Date.now() - overrideClearedAt > 250) {
         const chosenAgent = AGENT_BY_INSTANCE[ans.model["provider-instance"]]!;
-        const closed = closedAt[owner][chosenAgent];
+        const closed = gates.closedSince(owner, chosenAgent);
         if (closed !== null && Date.now() - closed > 250) {
           wrong.push(`start ${ans.start} admitted on closed ${owner}/${chosenAgent} without override`);
         }
@@ -2058,7 +2042,8 @@ async function playCombined(
       const model = desk.model(id);
       const changeId = randomUUID();
       const atDisp = desk.dispatched.length;
-      const atRuns = desk.runs(id).length;
+      // What is queued already can be what it goes on with.
+      const atRuns = desk.runs(id).filter(({ endedAt }) => endedAt !== null).length;
       const res = await serving.asked("need.ask", {
         "change-id": changeId,
         thread: { workspace: box.id, thread: id },
@@ -2194,10 +2179,7 @@ async function playCombined(
     await serving.change("workspace.hold", { workspace: box.id, held: true });
     isMeasuredOnly = false;
   }
-  for (const agent of AGENTS) {
-    await setShare("storefront/checkout", agent, true);
-    await setShare("storefront", agent, true);
-  }
+  await gates.openAll();
   await until(() => box.isFollowed);
 
   // 1. Every non-withdrawn start must be admitted (nothing stuck waiting).
@@ -2395,7 +2377,7 @@ async function playCombined(
     ts.close();
   }
 
-  // 7. Round 6 r5093405326 randomized oracle check: late markNeedRun / recordNeedAnswer + late span ends between two counts never change an interval's reserve payment.
+  // 7. What a question costs is settled once with its interval, and what the store hears of it later changes nothing of that.
   {
     const cStore = new Store(null);
     const cTurns = new TurnStore(null);
@@ -2422,32 +2404,24 @@ async function playCombined(
       cTurns.recordRunBegan("env-r6", "t1", "ask-1", MONDAY + askOffset, { provider: "claude", kind: "asked", needNumber: press.number, needAdmittedAt: MONDAY + askOffset, beganMs: (MONDAY + askOffset) * 1000 });
       cTurns.recordRunBegan("env-r6", "t1", "ord-1", MONDAY + ordOffset, { provider: "claude", kind: "ordinary", beganMs: (MONDAY + ordOffset) * 1000 });
       cStore.recordInterval({ start: MONDAY, usage: [{ account: "acc-1", client: "c1", session: "s1", provider: "claude", model: "claude-opus-5-6", requests: 4, tokens: 4000, price: 200, unpricedTokens: 0 }] });
-      const cBudgets = new Budgets(cStore);
-      const cLabels = new Labels(cStore, () => cBudgets.now().covers, () => nowEnd);
-      const cCounting = new Counting(cStore, { budgets: cBudgets, held: () => [], runSpans: () => cTurns.runSpans() });
-      const cPools = new Pools(cStore, { intervals: async () => ({ next: nowEnd, intervals: [] }), accounts: async () => [] }, [], purposesOf(cStore, cLabels), cCounting, () => nowEnd);
+      const { pools: cPools } = wired(cStore, { intervals: async () => ({ next: nowEnd, intervals: [] }), accounts: async () => [] }, () => nowEnd, () => ({ held: [], claims: [], runSpans: cTurns.runSpans() }));
       cPools.pass();
       const firstPaid = cStore.paidBack(limit).filter(({ interval }) => interval === MONDAY);
-      const firstCounted = cStore.counted(limit).find(({ interval }) => interval === MONDAY);
       const expectedAskMs = (INTERVAL - askOffset) * 1000;
       const expectedOrdMs = (INTERVAL - ordOffset) * 1000;
       const expectedPct = 20 * (expectedAskMs / (expectedAskMs + expectedOrdMs));
       if (firstPaid.length !== 1 || firstPaid[0]!.allowance !== `need-${press.number}` || Math.abs(firstPaid[0]!.percent - expectedPct) > 0.05) {
-        wrong.push(`late-history recount pass 1 mismatch: expected ${expectedPct.toFixed(3)}, got ${JSON.stringify(firstPaid)}`);
+        wrong.push(`the first pass settled a question wrongly: expected ${expectedPct.toFixed(3)}, got ${JSON.stringify(firstPaid)}`);
       }
-      // Now deliver late markNeedRun, recordNeedAnswer, and late run_span ends AFTER the interval ended, then recount!
+      // Now deliver late markNeedRun, recordNeedAnswer, and late run_span ends AFTER the interval ended, and look again!
       cStore.markNeedRun(press.number, "ask-1", MONDAY + askOffset);
       cStore.recordNeedAnswer(press.number, "ask-1", MONDAY + askOffset, nowEnd + 15, { kind: "none" });
       cTurns.recordRunEnded("env-r6", "t1", "ask-1", nowEnd + 15, (MONDAY + askOffset + 10) * 1000);
       cTurns.recordRunEnded("env-r6", "t1", "ord-1", nowEnd + 20, (MONDAY + ordOffset + 20) * 1000);
-      cStore.uncountFrom(limit, MONDAY);
-      cStore.setReached(limit, MONDAY);
       cPools.pass();
       const secondPaid = cStore.paidBack(limit).filter(({ interval }) => interval === MONDAY);
-      const secondCounted = cStore.counted(limit).find(({ interval }) => interval === MONDAY);
       assert.deepEqual(secondPaid, firstPaid, "late worker history must not change interval reserve payment");
-      assert.deepEqual(secondCounted, firstCounted, "late worker history must not change counted interval");
-      hit.lateHistoryRecount++;
+      hit.lateHistory++;
     } finally {
       cTurns.close();
       cStore.close();

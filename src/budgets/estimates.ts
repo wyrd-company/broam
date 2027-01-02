@@ -1,4 +1,4 @@
-import type { ErrorAnswer, EstimateRequest, KnownProvider, Owner, WorkType } from "../interface/http-api.generated.ts";
+import type { ErrorAnswer, EstimateRequest, KnownProvider, Owner, WorkType } from "../interface/v0-2/http-api.generated.ts";
 import { drawsOn, kindOf, type Corrections } from "../pools/limits.ts";
 import { poolId, type Limit, type Seconds } from "../pools/types.ts";
 import type { Since } from "../store/store.ts";

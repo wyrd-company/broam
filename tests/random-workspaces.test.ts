@@ -5,10 +5,11 @@ import { divisionView } from "../src/api/division.ts";
 import { isSound, Refused, withEditedBudget, withNewBudget, withoutWorkspace, type There } from "../src/budgets/budgets.ts";
 import { budgetFor, UNASSIGNED } from "../src/budgets/division.ts";
 import type { Going, GoingClaim } from "../src/decisions/standing.ts";
-import type { Source } from "../src/interface/http-api.generated.ts";
+import type { Source } from "../src/interface/v0-2/http-api.generated.ts";
 import { sourceKey, sourceOf } from "../src/labels/labels.ts";
 import { measure } from "../src/pools/measure.ts";
 import { DAY, HOUR, INTERVAL, intervalAt, intervalFrom, MINUTE, poolId, WEEK, type Seconds, type Usage } from "../src/pools/types.ts";
+import { UNASSIGNED_BUDGET } from "../src/store/budget-tables.ts";
 import { Store, WORKSPACE_HELD, WORKSPACE_REMOVED, type Person } from "../src/store/store.ts";
 import { TurnStore } from "../src/store/turn-store.ts";
 import { Claims } from "../src/turns/claims.ts";
@@ -709,9 +710,7 @@ async function play(seed: number): Promise<Record<string, number>> {
       }
       assert.equal(turnStore.claims().some((c) => c.workspace === ws), false, `turnStore claim left for removed ${ws} (${context})`);
       assert.equal(standings.now.claims.some((c) => c.workspace === ws), false, `standing claim left for removed ${ws} (${context})`);
-      for (const borrower of standings.now.borrowers.values()) {
-        assert.equal(borrower.usedBy?.[ws], undefined, `borrower usedBy left for removed ${ws} (${context})`);
-      }
+      assert.equal(standings.now.combined.borrower?.usedBy?.[ws], undefined, `borrower usedBy left for removed ${ws} (${context})`);
     }
 
     // 3. Open period and settled periods match the plain independent oracle charge-for-charge!
@@ -914,7 +913,7 @@ async function play(seed: number): Promise<Record<string, number>> {
       const thread = oneOf(THREADS.filter((t) => t.workspace === ws));
       const budget = budgetFor(budgets.now().division, { owner: labels.labelOf(ws, thread.id).owner.value });
       const run = random() < 0.5 ? null : `loan-run-${++seq}`;
-      claims.make({ workspace: ws, thread: thread.id, run, after: null }, { budget, loans: { [POOL]: 0.6 } });
+      claims.make({ workspace: ws, thread: thread.id, run, after: null }, { budget: standings.now.combined.paths.get(budget) ?? UNASSIGNED_BUDGET, aside: { slice: null, usd: 10, release: null } });
       if (run !== null) runningRuns.add(`${ws}:${run}`);
       heldWorkspaces.set(ws, thread.id);
       counts["loanClaim"]!++;

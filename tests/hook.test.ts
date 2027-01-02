@@ -9,8 +9,8 @@ import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { afterEach, beforeEach, suite, test } from "node:test";
 
-import { apiValidator } from "../src/interface/definitions.ts";
-import type { TurnRequest } from "../src/interface/http-api.generated.ts";
+import { apiValidator } from "../src/interface/v0-2/definitions.ts";
+import type { TurnRequest } from "../src/interface/v0-2/http-api.generated.ts";
 
 const COMMAND = new URL("./stand-ins/hook.ts", import.meta.url).pathname;
 const PROMPT = "Rewrite the checkout, and tell nobody about MOONSHOT";

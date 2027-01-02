@@ -1,11 +1,11 @@
 import { budgetFor } from "../budgets/division.ts";
 import type { Standing } from "../decisions/standing.ts";
-import type { BudgetId, HeldThread as View, KnownProvider, Label, Need } from "../interface/http-api.generated.ts";
+import type { BudgetId, HeldThread as View, KnownProvider, Label, Need } from "../interface/v0-2/http-api.generated.ts";
 import { purposeBy } from "../labels/labels.ts";
 import { providerName } from "../pools/limits.ts";
 import { poolRefOf } from "./overrides.ts";
 import type { HeldThread } from "../turns/turns.ts";
-import { time } from "./words.ts";
+import { reopensAt, time } from "./words.ts";
 
 /** A held thread with what it is for now. */
 export type Held = HeldThread & { readonly label: Label };
@@ -23,7 +23,7 @@ export function heldCounts(held: readonly Held[], standing: Pick<Standing, "divi
 }
 
 /** The held threads that a page lists, in the order in which they go on, of one budget or of all. `needOf` gives what an agent said that its thread needs. */
-export function heldViews(held: readonly Held[], standing: Pick<Standing, "division" | "pools">, needOf: (held: Held) => Need | null, only?: BudgetId): View[] {
+export function heldViews(held: readonly Held[], standing: Pick<Standing, "at" | "division" | "pools">, needOf: (held: Held) => Need | null, only?: BudgetId): View[] {
   return held.filter((one) => isListed(one) && (only === undefined || budgetOf(standing, one) === only)).map((one): View => {
     const { seen, hold, after: { pool: id, reasons, reopens, since }, label } = one;
     const found = standing.pools.get(id);
@@ -38,7 +38,7 @@ export function heldViews(held: readonly Held[], standing: Pick<Standing, "divis
       pool: found === undefined ? { id, provider, name: providerName(provider), "full-name": providerName(provider) } : poolRefOf(found.limit),
       since: time(since),
       need: need?.state === "given" ? { low: need.low, high: need.high } : null,
-      ...(isLeft(hold) ? { state: "needs-person", reasons: [], reopens: null } : { state: "waiting", reasons, reopens }),
+      ...(isLeft(hold) ? { state: "needs-person", reasons: [], reopens: null } : { state: "waiting", reasons, reopens: reopensAt(reasons, reopens, standing.at) }),
     };
   });
 }

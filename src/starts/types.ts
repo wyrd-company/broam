@@ -1,9 +1,9 @@
-import type { ErrorAnswer, KnownProvider, Owner, PoolId, StartId, WorkType } from "../interface/http-api.generated.ts";
+import type { ErrorAnswer, KnownProvider, Owner, PoolId, StartId, WorkType } from "../interface/v0-2/http-api.generated.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { Model } from "../turns/types.ts";
 
-/** `taken` is for good: another start got the ready work that this one had been admitted for. Whatever its command still begins is refused, and never counts as the work. */
-export type StartStatus = "waiting" | "admitted" | "withdrawn" | "taken";
+/** `waiting` has whoever asked ask again, and the thread of a `queued` one is woken when there is room. It is `admitted` then, and `expired` once it was woken in vain too often. `taken` is for good: another start got the ready work that this one had been admitted for. Whatever its command still begins is refused, and never counts as the work. */
+export type StartStatus = "waiting" | "queued" | "admitted" | "withdrawn" | "expired" | "taken";
 
 /** One automated start request, its admission, its reservation, and evidence of its run. */
 export interface StoredStart {
@@ -35,10 +35,20 @@ export interface StoredStart {
   readonly threadId: string | null;
   readonly commandId: string | null;
   readonly messageId: string | null;
-  /** Weekly pool reservations set aside at admission (`poolId -> expected percent`). */
-  readonly reserved: Readonly<Record<PoolId, number>>;
-  /** The ready release that a pool is reserved against, in the place of the budget. */
-  readonly releases: Readonly<Record<PoolId, string>>;
+  /** Whether something is set aside for it. */
+  readonly isReserved: boolean;
+  /** What it is expected to use of combined capacity, in US dollars, or `null` while nobody knows. */
+  readonly expectedUsd: number | null;
+  /** The ready release that is to pay for it, in the place of its budget. */
+  readonly release: string | null;
+  /** How often its thread was woken for it, which makes the IDs of each message, and how often that was told and nothing began. */
+  readonly wakeAttempt: number;
+  readonly unusedAttempts: number;
+  /** When its thread was woken last, and when T3 Code took the message. */
+  readonly wokenAt: Seconds | null;
+  readonly toldAt: Seconds | null;
+  /** From when on it is tried again. */
+  readonly nextTryAt: Seconds | null;
   /** Evidence that the run began and ended. */
   readonly runId: string | null;
   readonly runBeganAt: Seconds | null;
@@ -56,9 +66,12 @@ export interface Launch {
   readonly workflow: { readonly workspace: string; readonly name: string } | null;
   /** Allowed providers, or `null` when any provider may be used. */
   readonly providers: readonly KnownProvider[] | null;
-  /** The open release of this item on each weekly pool that it has one on. */
-  readonly openPools: ReadonlyMap<PoolId, string>;
+  /** Its open releases, with the weekly pool that each is for, or `null` for one of combined capacity. */
+  readonly open: readonly { readonly id: string; readonly pool: PoolId | null }[];
 }
+
+export const NOT_RESERVED = { isReserved: false, expectedUsd: null, release: null } as const satisfies Partial<StoredStart>;
+export const NOT_WOKEN = { wakeAttempt: 0, unusedAttempts: 0, wokenAt: null, toldAt: null, nextTryAt: null } as const satisfies Partial<StoredStart>;
 
 export type LaunchLookup = (launchId: string) => Launch | null;
 

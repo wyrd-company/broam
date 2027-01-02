@@ -1,19 +1,18 @@
-import { NOTHING_NOTED, withPaid, type Counter, type Counting, type Noted, type OpenWeek } from "../budgets/counting.ts";
+import type { Combining } from "../budgets/combining.ts";
+import { NOTHING_NOTED, withPaid, type Counting, type Noted } from "../budgets/counting.ts";
 import { WEEKS_BEFORE, type PastWeek } from "../budgets/waiting.ts";
-import type { KnownProvider, PoolId } from "../interface/http-api.generated.ts";
+import type { KnownProvider, PoolId } from "../interface/v0-2/http-api.generated.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
 import type { AccountNow, AccountReadings, IntervalRead, Xolotl } from "../sources/xolotl.ts";
-import type { Account, Purpose, Store } from "../store/store.ts";
+import { KEPT, type Account, type Purpose, type Store } from "../store/store.ts";
 import { afterReadings } from "./expected-resets.ts";
 import { isFirstDay, WEEK_MEASURED } from "./forecast.ts";
-import { drawsOn, kindOf, rankOf, type Corrections } from "./limits.ts";
-import { firstWorkOf, measure, summed, type Charge, type EndedPeriod, type MeasuredPeriod, type PoolState, type Recorded } from "./measure.ts";
+import { kindOf, rankOf, type Corrections } from "./limits.ts";
+import { measure, summed, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod, type PoolState, type Recorded } from "./measure.ts";
 import { periodsOf } from "./periods.ts";
 import { promotionsOf } from "./promotions.ts";
 import { DAY, endOf, INTERVAL, intervalAt, intervalFrom, poolId, WEEK, type Limit, type Reading, type Seconds, type UsageIn } from "./types.ts";
 
-/** How long intervals and readings are kept. An open period keeps those that it needs for longer. */
-const KEPT = 5 * WEEK;
 /** The order in which a page shows the providers. */
 const ORDER: readonly KnownProvider[] = ["claude", "codex", "antigravity"];
 /** The providers whose accounts Xolotl holds. */
@@ -38,6 +37,8 @@ export interface Pool {
   readonly charges: readonly Charge[];
   /** What was written down of the loans in its present period. */
   readonly noted: Noted;
+  /** What its work has shown about how much one percent takes, also while no week of it goes on. */
+  readonly learned: Learned | null;
   /** Reads what was done in the weeks before that one. */
   readonly before: () => readonly PastWeek[];
 }
@@ -93,7 +94,10 @@ export class Pools {
   readonly #xolotl: Pick<Xolotl, "accounts" | "intervals">;
   readonly #corrections: Corrections;
   readonly #purposes: Purposes;
-  readonly #counting: Pick<Counting, "counter" | "noted" | "stood">;
+  readonly #counting: Pick<Counting, "noted" | "stood">;
+  readonly #combining: Pick<Combining, "count">;
+  /** What has to be written down of intervals before they are deleted. */
+  readonly #pruning: (now: Seconds) => Parameters<Store["deleteBefore"]>[1];
   readonly #now: () => Seconds;
   readonly #settleRemovals: (until: Seconds, onlyFrom?: Seconds) => void;
   #isPresent = false;
@@ -103,12 +107,14 @@ export class Pools {
   /** What the last pass read of each provider's open periods, from what was committed, so that the next one reads only what came since. */
   readonly #open = new Map<KnownProvider, { readonly from: Seconds; readonly through: Seconds; readonly state: string; readonly usage: UsageIn[] }>();
 
-  constructor(store: Store, xolotl: Pick<Xolotl, "accounts" | "intervals">, corrections: Corrections, purposes: Purposes, counting: Pick<Counting, "counter" | "noted" | "stood">, now: () => Seconds, settleRemovals: (until: Seconds, onlyFrom?: Seconds) => void = () => undefined) {
+  constructor(store: Store, xolotl: Pick<Xolotl, "accounts" | "intervals">, corrections: Corrections, purposes: Purposes, counting: Pick<Counting, "noted" | "stood">, combining: Pick<Combining, "count">, now: () => Seconds, settleRemovals: (until: Seconds, onlyFrom?: Seconds) => void = () => undefined, pruning: (now: Seconds) => Parameters<Store["deleteBefore"]>[1] = () => undefined) {
     this.#store = store;
     this.#xolotl = xolotl;
     this.#corrections = corrections;
     this.#purposes = purposes;
     this.#counting = counting;
+    this.#combining = combining;
+    this.#pruning = pruning;
     this.#now = now;
     this.#settleRemovals = settleRemovals;
   }
@@ -300,7 +306,7 @@ export class Pools {
       this.#goOn(own, measured, through, measured(through, this.#store.settledUntil(limit)).ended[0]?.period.end ?? null, knownAt);
       for (const period of measured(through, this.#store.settledUntil(limit), at).ended) this.#settle(limit, period, knownAt(through, period.period.end!));
     }
-    this.#store.endAccount(account, at);
+    this.#store.endAccount(account, at, this.#pruning(at));
   }
 
   /**
@@ -319,17 +325,20 @@ export class Pools {
     const { apart } = knownAt(Infinity);
 
     const entries = this.#store.expectedResets();
+    const work = (own: Lasting): Measurement => {
+      const settled = this.#store.settledUntil(own);
+      return measure(own, limits, this.#corrections, { ...settled, readings: this.#store.readingsOf(own, settled.beginning?.at), usage: ownIn(usageOf(own)), through, promotions: promotionsOf(this.#store.promotions(), own) }, now);
+    };
+    const first = new Map(limits.flatMap((limit) => (limit.length === null ? [] : [[limit, work({ ...limit, length: limit.length })] as const])));
+    // What paid for an interval is settled before a week that it is in can be, and by what all limits together say.
+    this.#combining.count([...first].map(([limit, { learned, ended, state }]) => ({ limit, learned, ended: ended.map(({ period }) => ({ end: period.end!, resetsAt: period.resetsAt })), used: state.used, charges: [...ended.flatMap(({ period }) => period.charges), ...(state.present?.charges ?? [])], readings: kindOf(limit) === "weekly" ? this.#store.readingsOf(limit, through - 2 * WEEK) : [] })), through, now);
     const pools = limits.map((limit): Pool => {
       const { length } = limit;
       const id = poolId(limit);
-      if (length === null) return { id, limit, state: null, latest: this.#store.readingsOf(limit).at(-1) ?? null, previous: null, endedAt: null, prevEnd: 0, firstReadAt: null, charges: [], noted: NOTHING_NOTED, before: () => [] };
+      if (length === null) return { id, limit, state: null, latest: this.#store.readingsOf(limit).at(-1) ?? null, previous: null, endedAt: null, prevEnd: 0, firstReadAt: null, charges: [], noted: NOTHING_NOTED, learned: null, before: () => [] };
       const own = { ...limit, length };
-      const work = (): Measurement => {
-        const settled = this.#store.settledUntil(own);
-        return measure(own, limits, this.#corrections, { ...settled, readings: this.#store.readingsOf(own, settled.beginning?.at), usage: ownIn(usageOf(own)), through, promotions: promotionsOf(this.#store.promotions(), own) }, now);
-      };
-      let found = work();
-      if (this.#goOn(own, this.#measuredBy(own, limits, usageOf(own), through), through, found.ended[0]?.period.end ?? null, knownAt)) found = work();
+      let found = first.get(limit)!;
+      if (this.#goOn(own, this.#measuredBy(own, limits, usageOf(own), through), through, found.ended[0]?.period.end ?? null, knownAt)) found = work(own);
       const { present } = found.state;
       const noted = present === null ? NOTHING_NOTED : this.#counting.noted(own, present);
       const charges = present === null ? [] : withPaid(present.charges, noted.paid);
@@ -345,10 +354,10 @@ export class Pools {
         if (next !== entry) this.#store.resolveExpectedReset(id, next);
       }
       const firstReadAt = beginning === null ? this.#store.firstReadingAt(own) : null;
-      if (kindOf(limit) !== "weekly" || present === null || !isFirstDay(present)) return { id, limit, state, latest: null, previous: null, endedAt, prevEnd, firstReadAt, charges, noted, before };
+      if (kindOf(limit) !== "weekly" || present === null || !isFirstDay(present)) return { id, limit, state, latest: null, previous: null, endedAt, prevEnd, firstReadAt, charges, noted, learned: found.learned, before };
       const open = found.ended.findLast(({ period: { from, to } }) => to - from >= WEEK_MEASURED)?.period;
       const previous = open === undefined ? (this.#store.periodsOf(own, 1, WEEK_MEASURED)[0] ?? null) : { ...open, charges: summed(withPaid(open.charges, this.#counting.noted(own, open).paid), apart) };
-      return { id, limit, state, latest: null, previous, endedAt, prevEnd, firstReadAt, charges, noted, before };
+      return { id, limit, state, latest: null, previous, endedAt, prevEnd, firstReadAt, charges, noted, learned: found.learned, before };
     });
 
     const models = this.#store.modelsSince(now - WEEK);
@@ -364,7 +373,7 @@ export class Pools {
     });
     this.#latest = { at: now, through, pools, models, accountsLeftOut, unread };
     // A day's worth at a time, because a deletion has to look through everything.
-    if ((this.#store.oldestInterval() ?? now) < now - KEPT - DAY) this.#store.deleteBefore(now - KEPT);
+    if ((this.#store.oldestInterval() ?? now) < now - KEPT - DAY) this.#store.deleteBefore(now - KEPT, this.#pruning(now));
   }
 
   /** When a week ended last, of any provider and account, by the latest reading that there is. */
@@ -393,54 +402,33 @@ export class Pools {
   }
 
   /**
-   * Takes a pool on from one interval to the next: each is counted, and then the periods are settled that are over and
-   * confirmed by its end. A step goes by what was known at the end of its interval and by what the steps before it
-   * wrote, so nothing depends on how many are taken at once, or when. `over` is when the first open period ended, as far
+   * Takes a pool on from one interval to the next, and settles the periods that are over and confirmed by its end. A step
+   * goes by what was known at the end of its interval and by what the steps before it wrote, so nothing depends on how
+   * many are taken at once, or when. `over` is when the first open period ended, as far
    * as is known by now, and `null` when none did. Says whether something was settled.
    */
   #goOn(limit: Lasting, measured: MeasuredBy, through: Seconds, over: Seconds | null, knownAt: KnownAt): boolean {
     const { known, reached } = this.#store.knownSince(limit);
     const from = reached ?? (known === null ? through : intervalAt(known));
     if (from >= through) return false;
-    const newCounter = (): Counter | null => (kindOf(limit) === "weekly" ? this.#counting.counter(limit, knownAt, this.#corrections) : null);
-    let counter = newCounter();
     let settled = this.#store.settledUntil(limit);
     let hasSettled = false;
     for (let to = from + INTERVAL; to <= through; to += INTERVAL) {
-      const isCounted = counter !== null && to > counter.first;
-      // Without anything to count, a step can only settle something, which takes a reading or a day without one.
-      if (!isCounted && (over === null || to <= over || (to < over + DAY && !measured.hasReadingIn(to - INTERVAL)))) continue;
+      // A step can only settle something, which takes a reading or a day without one.
+      if (over === null || to <= over || (to < over + DAY && !measured.hasReadingIn(to - INTERVAL))) continue;
       this.#store.transaction(() => {
-        const { ended, state } = measured(to, settled);
-        if (isCounted) counter!.count(this.#weeksOf(limit, measured, to, settled, { ended, state }, knownAt), to);
+        const { ended } = measured(to, settled);
         const confirmed = ended.slice(0, ended.findLastIndex(({ isConfirmed }) => isConfirmed) + 1);
         for (const period of confirmed) this.#settle(limit, period, knownAt(to, period.period.end!));
         this.#store.setReached(limit, to);
         if (confirmed.length === 0) return;
         hasSettled = true;
         settled = this.#store.settledUntil(limit);
-        counter = newCounter();
         over = measured(through, settled).ended[0]?.period.end ?? null;
       });
     }
     this.#store.setReached(limit, through);
     return hasSettled;
-  }
-
-  /** The open periods of a weekly pool as they were found at the end of an interval, for that and earlier intervals to be counted in. */
-  #weeksOf(limit: Lasting, measured: MeasuredBy, to: Seconds, settled: Settled, found: Measurement, knownAt: KnownAt): OpenWeek[] {
-    const { ended, state: { present } } = found;
-    const periods = ended.map(({ period }) => period);
-    return [...periods, ...(present === null ? [] : [present])].map(({ start, from, end, resetsAt }, index): OpenWeek => {
-      const before = ended[index - 1];
-      const own = before === undefined ? settled : { beginning: before.next, learned: before.learned };
-      const prevEnd = before === undefined ? (settled.beginning?.at ?? 0) : before.period.end!;
-      const asOf = (time: Seconds): ReturnType<OpenWeek["asOf"]> => {
-        const { ended: [first], state } = own === settled && time === to ? found : measured(time, own);
-        return { limits: measured.limitsBy(time), ...(first === undefined ? { period: state.present, used: state.used ?? 0 } : { period: first.period, used: first.period.divided }) };
-      };
-      return { start, from, end, prevEnd, resetsAt, asOf, outerEndAt: measured.outerEndAt, before: this.#before(limit, periods.slice(0, index), start, (end) => knownAt(to, end)) };
-    });
   }
 
   /** Reads what is recorded of a pool, and measures it as it was known at the end of an interval, from where a period left off. */
@@ -458,16 +446,7 @@ export class Pools {
       const used = ownIn(usage.slice(0, usage.findLastIndex(({ interval }) => interval < time) + 1), time);
       return measure(limit, limitsBy(time), this.#corrections, { ...settled, readings: readings.filter(({ known }) => known < time), usage: workspaceOf === null ? used : used.map((one) => ({ ...one, workspace: workspaceOf(one) })), through: time, promotions, isOver: goneAt !== undefined }, goneAt ?? time);
     };
-    // A whole-account week can end before the inner one. A later pass may already have settled it.
-    // Look only at retained readings known by this interval, never at the current entry or the time of the pass.
-    const outerReadings = new Map<Limit, ReturnType<Store["knownReadings"]>>();
-    const outerEndAt = (outer: Limit, time: Seconds): Seconds => {
-      const readings = outerReadings.getOrInsertComputed(outer, () => this.#store.knownReadings(outer, 0)).filter(({ known }) => known < time);
-      const known = limitsBy(time);
-      const work = firstWorkOf(ownIn(usage.filter(({ interval }) => interval < time), time), ({ model }) => drawsOn(outer, model, known, this.#corrections));
-      return periodsOf(null, readings, outer.length!, time, work).at(-2)?.end ?? 0;
-    };
-    return Object.assign(measured, { limitsBy, outerEndAt, hasReadingIn: (interval: Seconds): boolean => read().readings.some(({ known }) => known >= interval && known < interval + INTERVAL) });
+    return Object.assign(measured, { hasReadingIn: (interval: Seconds): boolean => read().readings.some(({ known }) => known >= interval && known < interval + INTERVAL) });
   }
 
   /** Reads what was done in the weeks before one that began at a time: those that are settled, and those that are over and not settled yet, as they would be. */
@@ -501,9 +480,6 @@ type Measurement = ReturnType<typeof measure>;
 /** Measures a pool by what was known at a time, from where a period left off. `goneAt` is when its account was gone. */
 interface MeasuredBy {
   (time: Seconds, settled: Settled, goneAt?: Seconds): Measurement;
-  /** The limits that were found by a time. */
-  readonly limitsBy: (time: Seconds) => readonly Limit[];
-  readonly outerEndAt: OpenWeek["outerEndAt"];
   /** Whether a reading became known in an interval. */
   readonly hasReadingIn: (interval: Seconds) => boolean;
 }

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { withEditedBudget, withNewBudget, withoutOne, withShares, Refused, type Budgeting, type There } from "../src/budgets/budgets.ts";
-import type { Source } from "../src/interface/http-api.generated.ts";
+import type { Source } from "../src/interface/v0-2/http-api.generated.ts";
 import { sourceKey } from "../src/labels/labels.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Limit, type Seconds, type Usage } from "../src/pools/types.ts";
 import { Store, type Person, type Place } from "../src/store/store.ts";

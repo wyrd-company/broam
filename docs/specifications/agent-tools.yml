@@ -6,9 +6,28 @@ title: Broam's tools for coding agents
 description: |-
   The tools that coding agents have in a workspace that has joined, as `broam-hook mcp` serves them over the Model Context Protocol. The definition is [agent-tools.schema.v1.json](agent-tools.schema.v1.json), a JSON Schema with one entry for each tool: its name, what an agent reads of it, its input, its hints, and what it answers in each case.
 
-  Each tool asks Broam through the [HTTP API](http-api.yml), and every figure and every reason in an answer comes from there. The [technical design](../technical-designs/architecture.yml) says how a tool knows its thread, how long it waits and how the tools reach the coding agents. Workflows call the HTTP API themselves.
+  Each tool asks Broam through the [HTTP API](http-api.yml), and every figure and every reason in an answer comes from there:
 
-  A figure is written as the Budgets page writes it, a time in UTC as `Wed 10 Mar 09:00 UTC`, with "about" before an estimate, and a reason or an error of Broam's in Broam's own words. An agent reads every answer as text.
+  | Tool | What it asks |
+  |---|---|
+  | `show_budget` | `GET /v1/budgets`, with its thread |
+  | `list_threads` | `GET /v1/threads` |
+  | `show_report` | `GET /v1/report`, all parts of it |
+  | `request_start` | `POST /v1/starts`, with its thread as `for-thread`, `delegated`, `epic` as `owner`, and `wake` |
+  | `withdraw_start` | `DELETE /v1/starts/{start}` |
+  | `label_thread` | `PUT /v1/threads/{thread}/label` |
+  | `send_estimate` | `PUT /v1/budgets/{budget}/estimate` |
+  | `close_epic` | `POST /v1/budgets/{budget}/close`, once, with 15 seconds for the answer |
+  | `propose_change_set` | `POST /v1/change-sets` |
+  | `withdraw_change_set` | `DELETE /v1/change-sets/{change-set}`, with its thread |
+
+  A member has the name that the HTTP API gives it, with underscores for hyphens, and `budget_id` is the budget in the path. In `operations`, the tool adds what an agent leaves out of `rules` as an empty list, and `operator` as `null`. The operations themselves are called the same in both.
+
+  `close_epic` takes a path and never a token. The command reads at most 64 KiB of the file, removes the whitespace around it, and sends it only when it begins with `kynes.` and has no whitespace within. Otherwise it asks nothing, and its error names the path and repeats nothing of the file.
+
+  The [technical design](../technical-designs/architecture.yml) says how a tool knows its thread, how long it waits and how the tools reach the coding agents. Workflows call the HTTP API themselves.
+
+  An answer has IDs beside names where another tool takes them. A figure is written as the Budgets page writes it, a time in UTC as `Wed 10 Mar 09:00 UTC`, with "about" before an estimate, and a reason or an error of Broam's in Broam's own words. An agent reads every answer as text.
 format: json-schema
 validation-criteria: >-
-  `task check` shows that each entry is a valid JSON Schema without references, that the arguments of each example fit it, that every text is as long as an agent is shown, and that the generated types are those of the definition. The command conforms when it lists exactly these tools with these descriptions, inputs and hints, when it gives the answer of each example for what the example says, and when no answer, no error and nothing that it writes holds the workspace's token.
+  `task check` shows that each entry is a valid JSON Schema without references, that the arguments of each example fit it, that every text is as long as an agent is shown, that `operations` has the members and the operations that the HTTP API takes from an agent, and that the generated types are those of the definition. The command conforms when it lists exactly these tools with these descriptions, inputs and hints, when it gives the answer of each example for what the example says, and when no answer, no error and nothing that it writes holds the workspace's token or a Kynes token.

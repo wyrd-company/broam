@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { beforeEach, suite, test } from "node:test";
 
-import { CLAUDE, divided, limit, poolOf, standing, type Used } from "../../tests/standing.ts";
+import { CLAUDE, divided, limit, poolOf, standing } from "../../tests/standing.ts";
 import { MONDAY } from "../../tests/told.ts";
 import type { Stands } from "../decisions/decisions.ts";
-import type { ReadyWork } from "../interface/http-api.generated.ts";
+import type { ReadyWork } from "../interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, MINUTE, type Seconds } from "../pools/types.ts";
 import { idsOfStart, startIdOf } from "../starts/starts.ts";
-import type { StoredStart } from "../starts/types.ts";
+import { NOT_RESERVED, NOT_WOKEN, type StoredStart } from "../starts/types.ts";
 import { READY, READY_ORDER, Store } from "../store/store.ts";
 import { TurnStore } from "../store/turn-store.ts";
 import { Ready, readyItems, type EventsStopped, type ReadyItem, type Working } from "./ready.ts";
@@ -21,69 +21,68 @@ suite("ready work", () => {
   let now: Seconds;
   let items: ReadyItem[];
   let working: Working[] | null;
-  /** What was used of each pool. Half of the week has passed, so it comes to twice that. */
-  let used: { claude: Used; codex: Used };
+  /** What is left of combined capacity above the reserve, in US dollars of a hundred in all, and what of Codex's week would expire. */
+  let left: number;
+  let expires: number;
+  /** When Codex's week resets. */
+  let resetsIn: number;
   let spent: Map<string, number>;
   let canLaunch: boolean;
-  let announced: number | null;
   let eventsStopped: EventsStopped | null;
   let isLimited: boolean;
   let isPresent: boolean;
   beforeEach(() => {
     [store, now, items, working, spent, canLaunch, isLimited, isPresent] = [new TurnStore(null), MONDAY, [owner("a"), owner("b"), owner("c")], [], new Map(), true, true, true];
-    announced = null;
     eventsStopped = null;
-    used = { claude: { by: { a: 40 } }, codex: { by: { a: 45 } } };
+    [left, expires, resetsIn] = [0, 0, 3.5 * DAY];
   });
   const make = (): Ready & { readonly stands: () => Stands } => {
     const stands = (): Stands => {
-      const announcements = new Map(announced === null ? [] : [["claude/7d", { account: CLAUDE.account, week: MONDAY - 3.5 * DAY, expectedAt: announced, by: "Ana", missedAt: null }]]);
-      const at = standing(divided({ a: 40, b: 5, c: 5 }), [poolOf(CLAUDE, { resetsIn: 3.5 * DAY, ...used.claude }), poolOf(CODEX, { resetsIn: 3.5 * DAY, ...used.codex })], { announcements, limitedSince: isLimited ? 0 : null });
+      const combined = { capacity: 100, used: 90 - left, windfalls: new Map(expires > 0 ? [["codex/7d", { expiring: expires, refill: 0 }]] : []) };
+      const at = standing(divided({ a: 40, b: 5, c: 5 }), [poolOf(CLAUDE, { resetsIn: 3.5 * DAY }), poolOf(CODEX, { resetsIn })], { combined, limitedSince: isLimited ? 0 : null });
       return { ...at, released: spent, get releases() { return ready.open({ ...at, released: spent }); } };
     };
     const ready: Ready = new Ready({ store, items: () => items, working: () => working, isCurrent: () => true, isPresent: () => isPresent, canLaunch: () => canLaunch, eventsStopped: () => eventsStopped, now: () => now, standing: stands });
     return Object.assign(ready, { stands });
   };
   let ready: ReturnType<typeof make>;
-  /** Looks again after some minutes, and gives what is open: the item, its provider and how much. */
+  /** Looks again after some minutes, and gives what is open: the item, the provider whose week it is of or all, and how much. */
   const look = (minutes = 0): unknown[] => {
     ready = make();
     now += minutes * MINUTE;
     ready.review();
-    return ready.releases().filter(({ endedAt }) => endedAt === null).map(({ item, limit: { provider }, amount }) => [item.slice("ready-".length), provider, Math.round(amount * 10) / 10]);
+    return ready.releases().filter(({ endedAt }) => endedAt === null).map(({ item, limit: one, amount }) => [item.slice("ready-".length), one?.provider ?? "all", Math.round(amount * 10) / 10]);
   };
   const launches = (): string[] => ready.notices().map((one) => one["launch-id"]);
   const runs = (id: string, isRunning = true): Working => ({ workspace: "box", lineage: [`${id}-thread`], owner: id, isRunning, isSilent: false });
   const begins = (launch: string): string => {
     const id = startIdOf("box", launch);
     const thread = idsOfStart(id, null).threadId;
-    store.putStart({ id, workspace: "box", requestId: launch, owner: "a", isNamed: true, project: null, workType: "building", models: [], requestedThread: null, forThread: null, delegated: false, launchId: launch, workflow: null, status: "admitted", createdAt: now, lastAskedAt: now, admittedAt: now, chosen: null, threadId: thread, commandId: null, messageId: null, reserved: {}, releases: {}, runId: `run-${launch}`, runBeganAt: now, runEndedAt: null, labelledAt: null, withdrawnAt: null } satisfies StoredStart);
+    store.putStart({ id, workspace: "box", requestId: launch, owner: "a", isNamed: true, project: null, workType: "building", models: [], requestedThread: null, forThread: null, delegated: false, launchId: launch, workflow: null, status: "admitted", createdAt: now, lastAskedAt: now, admittedAt: now, chosen: null, threadId: thread, commandId: null, messageId: null, ...NOT_RESERVED, ...NOT_WOKEN, runId: `run-${launch}`, runBeganAt: now, runEndedAt: null, labelledAt: null, withdrawnAt: null } satisfies StoredStart);
     return thread;
   };
 
-  test("a due reset lets ready work take the last point above the reserve and no more", () => {
-    used.claude = { by: { none: 89 } };
-    assert.deepEqual(look(), []);
-    announced = MONDAY;
-    assert.deepEqual(look(), [["a", "claude", 1]]);
-    assert.deepEqual(look(), [["a", "claude", 1]]);
-    assert.deepEqual(launches(), ["launch-ready-a-1"]);
+  test("gets all of what would expire of a week, whatever is left of everything, and as much as is unspent of it no second time", () => {
+    expires = 12;
+    assert.deepEqual(look(), [["a", "codex", 12]]);
+    assert.deepEqual(look(), [["a", "codex", 12]]);
+    // More would expire an hour later, which goes to the next.
+    expires = 15;
+    assert.deepEqual(look(1), [["a", "codex", 12], ["b", "codex", 3]]);
+    assert.deepEqual(launches(), ["launch-ready-a-1", "launch-ready-b-1"]);
   });
 
-  test("is released in its order, two points at a time, until the forecast with that lands on the reserve", () => {
-    used.claude = { by: { none: 42.5 } };
-    // Claude comes to 85, so five points would be left above the reserve. Codex comes to its reserve.
-    assert.deepEqual(look(), [["a", "claude", 2], ["b", "claude", 2], ["c", "claude", 1]]);
-    assert.deepEqual(look(1), [["a", "claude", 2], ["b", "claude", 2], ["c", "claude", 1]], "looking again gives nothing more");
+  test("is released in its order, two percent of capacity at a time, until that comes to the reserve", () => {
+    left = 5;
+    assert.deepEqual(look(), [["a", "all", 2], ["b", "all", 2], ["c", "all", 1]]);
+    assert.deepEqual(look(1), [["a", "all", 2], ["b", "all", 2], ["c", "all", 1]], "looking again gives nothing more");
     assert.deepEqual(launches(), ["launch-ready-a-1", "launch-ready-b-1", "launch-ready-c-1"]);
   });
 
-  test("is not released for two points or less, without a forecast, a limit or an answer of every server", () => {
-    used.claude = { by: { none: 44 } };
+  test("is not released for two percent or less, before capacity is known, without a limit or an answer of every server", () => {
+    left = 2;
     assert.deepEqual(look(), []);
-    used.claude = { by: { none: 10 }, hasBegun: false };
-    assert.deepEqual(look(), []);
-    used.claude = { by: { none: 10 } };
+    left = 70;
     isLimited = false;
     assert.deepEqual(look(), []);
     isLimited = true;
@@ -95,49 +94,48 @@ suite("ready work", () => {
 
   test("stops being released when nothing would be left over any more, and nothing is taken back", () => {
     items = [owner("a")];
-    used.claude = { by: { none: 42 } };
-    assert.deepEqual(look(), [["a", "claude", 2]]);
+    left = 6;
+    assert.deepEqual(look(), [["a", "all", 2]]);
     working = [runs("a")];
-    used.claude = { by: { none: 46 } };
-    assert.deepEqual(look(1), [["a", "claude", 2]]);
+    left = -2;
+    assert.deepEqual(look(1), [["a", "all", 2]]);
     spent = new Map([["release-1", 2]]);
     assert.deepEqual(look(1), [], "it is spent, and gets no more");
-    used.claude = { by: { none: 40 } };
-    assert.deepEqual(look(1), [["a", "claude", 2]]);
+    left = 10;
+    assert.deepEqual(look(1), [["a", "all", 2]]);
   });
 
   test("gets another part once it has spent one, and goes to the next item while it has not", () => {
     items = [owner("a")];
-    used.claude = { by: { none: 30 } };
+    left = 30;
     look();
     working = [runs("a")];
-    assert.deepEqual(look(1), [["a", "claude", 2]], "one at a time for each item");
+    assert.deepEqual(look(1), [["a", "all", 2]], "one at a time for each item");
     spent = new Map([["release-1", 2]]);
-    assert.deepEqual(look(5), [["a", "claude", 2]]);
+    assert.deepEqual(look(5), [["a", "all", 2]]);
     assert.deepEqual(ready.releases().map(({ id, launches: one }) => [id, one]), [["release-1", true], ["release-2", false]], "it works, so nothing is launched");
     assert.deepEqual(launches(), []);
   });
 
   test("a series that has begun goes on until nothing would be left over, also with less than it takes to begin one", () => {
     items = [owner("a")];
-    used.claude = { by: { none: 42.5 } };
-    assert.deepEqual(look(), [["a", "claude", 2]]);
+    left = 5;
+    assert.deepEqual(look(), [["a", "all", 2]]);
     working = [runs("a")];
     const spend = (release: string, percent: number): unknown[] => {
       spent = new Map([...spent, [release, percent]]);
-      // What it used is in the forecast then.
-      used.claude = { by: { none: 42.5 }, used: 42.5 + [...spent.values()].reduce((sum, one) => sum + one, 0) / 2 };
+      left = 5 - [...spent.values()].reduce((sum, one) => sum + one, 0);
       return look(5);
     };
-    assert.deepEqual([spend("release-1", 2), spend("release-2", 2), spend("release-3", 1)], [[["a", "claude", 2]], [["a", "claude", 1]], []]);
+    assert.deepEqual([spend("release-1", 2), spend("release-2", 2), spend("release-3", 1)], [[["a", "all", 2]], [["a", "all", 1]], []]);
     // Another begins only when there is more than two points again.
-    used.claude = { by: { none: 44 } };
+    left = 2;
     assert.deepEqual(look(1), []);
   });
 
   test("after a stop nothing begins by what is only remembered", () => {
     items = [owner("a")];
-    used.claude = { by: { none: 30 } };
+    left = 30;
     look();
     assert.equal(launches().length, 1);
     // Broam starts again, and does not know yet what runs.
@@ -160,15 +158,15 @@ suite("ready work", () => {
 
   test("tops up work that is running or held, and publishes nothing for it, also without NATS", () => {
     canLaunch = false;
-    used.claude = { by: { none: 30 } };
+    left = 30;
     working = [runs("b", false), runs("c")];
-    assert.deepEqual(look(), [["b", "claude", 2], ["c", "claude", 2]]);
+    assert.deepEqual(look(), [["b", "all", 2], ["c", "all", 2]]);
     assert.deepEqual(launches(), []);
   });
 
   test("says that it waits for events when it would have to be launched and none goes out", () => {
     [canLaunch, eventsStopped] = [false, { since: null }];
-    used.claude = { by: { none: 30 } };
+    left = 30;
     working = [runs("b", false), { ...runs("c"), isSilent: true }];
     look();
     const waits = (): unknown[] => [...ready.waitsFor()].map(([id, { kind }]) => [id, kind]);
@@ -179,7 +177,7 @@ suite("ready work", () => {
 
   test("waits for events with a release that nobody has heard of, and not with one that was announced", () => {
     items = [owner("a")];
-    used.claude = { by: { none: 30 } };
+    left = 30;
     look();
     store.syncNotices(ready.notices(), now);
     eventsStopped = { since: now };
@@ -196,7 +194,7 @@ suite("ready work", () => {
 
   test("waits for events when only work that ran already was given something, and that has ended", () => {
     items = [owner("a")];
-    used.claude = { by: { none: 30 } };
+    left = 30;
     working = [runs("a")];
     assert.equal(look().length, 1);
     eventsStopped = { since: now };
@@ -207,7 +205,7 @@ suite("ready work", () => {
 
   test("waits for events with a new launch while the release of the one before is still open", () => {
     items = [owner("a")];
-    used.claude = { by: { none: 30 } };
+    left = 30;
     look();
     const [first] = ready.notices();
     store.syncNotices(ready.notices(), now);
@@ -216,8 +214,8 @@ suite("ready work", () => {
     working = [runs("a")];
     look(1);
     working = [];
-    used.codex = { by: { none: 30 } };
-    assert.deepEqual(look(1), [["a", "claude", 2], ["a", "codex", 2]]);
+    expires = 2;
+    assert.deepEqual(look(1), [["a", "all", 2], ["a", "codex", 2]]);
     assert.deepEqual(launches(), ["launch-ready-a-2"]);
     store.syncNotices(ready.notices(), now);
     eventsStopped = { since: now };
@@ -226,9 +224,9 @@ suite("ready work", () => {
     assert.equal(ready.waitsFor().size, 0);
   });
 
-  test("does not wait for events once one of its releases on several providers was announced, whichever that is", () => {
+  test("does not wait for events once one of its releases was announced, whichever that is", () => {
     items = [owner("a")];
-    used = { claude: { by: { none: 30 } }, codex: { by: { none: 30 } } };
+    [left, expires] = [30, 2];
     assert.equal(look().length, 2);
     const notices = ready.notices();
     assert.deepEqual([notices.length, new Set(notices.map((one) => one["launch-id"])).size], [2, 1]);
@@ -245,12 +243,12 @@ suite("ready work", () => {
 
   test("ends ten minutes after the last run of its threads, and one that nobody picked up comes again after an hour", () => {
     items = [owner("a")];
-    used.claude = { by: { none: 30 } };
+    left = 30;
     look();
     assert.equal(look(9).length, 1);
     assert.deepEqual(look(1), [], "nobody began it");
     assert.deepEqual(look(49), []);
-    assert.deepEqual([look(1), launches()], [[["a", "claude", 2]], ["launch-ready-a-1"]], "with the same launch");
+    assert.deepEqual([look(1), launches()], [[["a", "all", 2]], ["launch-ready-a-1"]], "with the same launch");
     working = [runs("a")];
     begins("launch-ready-a-1");
     look(9);
@@ -267,9 +265,9 @@ suite("ready work", () => {
 
   test("keeps its launch until a run of it has begun, however often it is released", () => {
     items = [owner("a", { providers: ["claude", "codex"] })];
-    [used.claude, used.codex] = [{ by: { none: 30 } }, { by: { none: 30 } }];
-    assert.deepEqual([look(), new Set(launches())], [[["a", "claude", 2], ["a", "codex", 2]], new Set(["launch-ready-a-1"])]);
-    assert.deepEqual(ready.launch("launch-ready-a-1"), { id: "launch-ready-a-1", owner: "a", workflow: null, providers: ["claude", "codex"], openPools: new Map([["claude/7d", "release-1"], ["codex/7d", "release-2"]]) });
+    [left, expires] = [30, 2];
+    assert.deepEqual([look(), new Set(launches())], [[["a", "codex", 2], ["a", "all", 2]], new Set(["launch-ready-a-1"])]);
+    assert.deepEqual(ready.launch("launch-ready-a-1"), { id: "launch-ready-a-1", owner: "a", workflow: null, providers: ["claude", "codex"], open: [{ id: "release-1", pool: "codex/7d" }, { id: "release-2", pool: null }].map((one) => ({ ...one, item: "ready-a", to: { owner: "a" }, at: now, left: 2, providers: ["claude", "codex"] })) });
     begins("launch-ready-a-1");
     working = [runs("a")];
     look(1);
@@ -278,7 +276,7 @@ suite("ready work", () => {
 
   test("is launched nowhere else while the workspace in which it was last seen to run does not answer", () => {
     items = [owner("a"), owner("b")];
-    used.claude = { by: { none: 30 } };
+    left = 30;
     working = [{ ...runs("a"), isSilent: true }];
     assert.deepEqual([look().length, launches(), [...ready.waitsFor()]], [2, ["launch-ready-b-1"], [["ready-a", { kind: "workspace", workspace: "box" }]]]);
     look(9);
@@ -290,14 +288,16 @@ suite("ready work", () => {
   });
 
   test("uses only the providers that a person named", () => {
-    items = [owner("a", { providers: ["codex"] }), owner("b")];
-    used.claude = { by: { none: 30 } };
-    assert.deepEqual(look(), [["b", "claude", 2]]);
+    items = [owner("a", { providers: ["claude"] }), owner("b")];
+    expires = 5;
+    assert.deepEqual(look(), [["b", "codex", 5]]);
+    left = 30;
+    assert.deepEqual(look(1), [["b", "codex", 5], ["a", "all", 2], ["b", "all", 2]], "what all of them have left is for any, and its start names its models");
   });
 
   test("a workflow is launched once, is topped up while it goes on, and then leaves the order", () => {
     items = [workflow("pass"), owner("b")];
-    used.claude = { by: { none: 42.9 } };
+    left = 4.2;
     look();
     assert.deepEqual(ready.notices()[0]!.item, { kind: "workflow", workflow: "pass", workspace: { id: "box", name: "build-box" } });
     const thread = begins("launch-ready-pass-1");
@@ -319,13 +319,13 @@ suite("ready work", () => {
     assert.equal(ready.releases().filter(({ item }) => item === "ready-pass").length, before);
   });
 
-  test("a release ends with its week, and what a person took out is launched no more", () => {
+  test("a release of a week's windfall ends with that week, and what a person took out is launched no more", () => {
     items = [owner("a")];
-    used.claude = { by: { none: 30 } };
+    expires = 5;
     look();
     items = [];
     assert.deepEqual([look(1).length, launches(), ready.launch("launch-ready-a-1")], [1, [], null]);
-    used.claude = { by: { none: 30 }, resetsIn: 7.01 * DAY };
+    [expires, resetsIn] = [0, 7.01 * DAY];
     assert.deepEqual(look(1), []);
   });
 });

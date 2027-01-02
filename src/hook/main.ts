@@ -4,7 +4,7 @@ import { text } from "node:stream/consumers";
 
 import { trust } from "../configuration/authorities.ts";
 import { loadHook } from "../configuration/hook.ts";
-import type { CodingAgent } from "../interface/http-api.generated.ts";
+import type { CodingAgent } from "../interface/v0-2/http-api.generated.ts";
 import { VERSION } from "../version.ts";
 import { read, redactAddress, RequestError, send, tokenOf, whyOf } from "./request.ts";
 import { AGENTS, goesOn, isAnswer, printed, questionOf, WAITS, type Moment } from "./hook.ts";

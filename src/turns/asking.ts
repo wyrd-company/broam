@@ -1,4 +1,4 @@
-import type { CodingAgent } from "../interface/http-api.generated.ts";
+import type { CodingAgent } from "../interface/v0-2/http-api.generated.ts";
 import { providerName } from "../pools/limits.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { T3Code } from "../sources/t3code.ts";

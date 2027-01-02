@@ -21,7 +21,7 @@ Create a branch from `main` and write commit messages in [Conventional Commits](
 
 Design documents are in `docs/`, one YAML file each. A change that contradicts one changes that document in the same pull request.
 
-The interfaces and the configuration are defined in `docs/specifications/`, in OpenAPI and JSON Schema. The types in `src/interface/` are generated from them. After you change a definition, run `task generate` and commit what it writes.
+The interfaces and the configuration are defined in `docs/specifications/`, in OpenAPI and JSON Schema. The types in `src/interface/` are generated from them. After you change a definition, run `task generate` and commit what it writes. `src/interface/v0-2/` holds what Broam 0.2 speaks, for the code that has not moved to 0.3 yet: build new code on `src/interface/` itself, and change nothing in that folder.
 
 ## Running it
 

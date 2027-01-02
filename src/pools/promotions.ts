@@ -1,4 +1,4 @@
-import type { PoolId } from "../interface/http-api.generated.ts";
+import type { PoolId } from "../interface/v0-2/http-api.generated.ts";
 import type { Since } from "../store/store.ts";
 import { poolId, type Limit, type Promotion, type Seconds } from "./types.ts";
 

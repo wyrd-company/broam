@@ -385,23 +385,21 @@ suite("workspaces", () => {
     const store = new Store(null);
     const by = { issuer: "https://id.example.com", subject: "sub-1", name: "Ana Lee" };
     const first = store.addOverride({
-      changeId: "press-1", workspace: "env-1", thread: "t1", provider: "claude", model: "claude-opus-5-6", amount: 3, at: START + INTERVAL, by,
+      changeId: "press-1", workspace: "env-1", thread: "t1", provider: "claude", model: "claude-opus-5-6", amount: 3, at: START + INTERVAL, by, usd: 30, expiresAt: START + WEEK, confirmsReservations: true,
       pools: [{ provider: "claude", account: "claude-1", window: "7d", periodStart: START, until: START + WEEK }],
     });
     const second = store.addOverride({
-      changeId: "press-2", workspace: "env-1", thread: "t1", provider: "claude", model: "claude-opus-5-6", amount: "no-limit", at: START + WEEK + INTERVAL, by,
+      changeId: "press-2", workspace: "env-1", thread: "t1", provider: "claude", model: "claude-opus-5-6", amount: "no-limit", at: START + WEEK + INTERVAL, by, usd: null, expiresAt: START + 2 * WEEK, confirmsReservations: false,
       pools: [{ provider: "claude", account: "claude-1", window: "7d", periodStart: START + WEEK, until: START + 2 * WEEK }],
     });
     assert.equal(first.id, "override-1");
     assert.equal(second.id, "override-2");
     assert.equal(second.amount, "no-limit");
     assert.equal(store.overrides().length, 2);
-    store.keepCounted(CLAUDE, { interval: START + INTERVAL, start: START, from: START, used: 10, loans: 0, lent: new Map() }, [
-      { interval: START + INTERVAL, client: "agents/box", session: "s1", model: "claude-opus-5-6", budget: "shop", kind: "override", allowance: first.id, percent: 2.5 },
-    ]);
-    store.keepCounted(CLAUDE, { interval: START + WEEK + INTERVAL, start: START + WEEK, from: START + WEEK, used: 5, loans: 0, lent: new Map() }, [
-      { interval: START + WEEK + INTERVAL, client: "agents/box", session: "s1", model: "claude-opus-5-6", budget: "shop", kind: "override", allowance: second.id, percent: 1.5 },
-    ]);
+    assert.deepEqual([first, second].map(({ usd, expiresAt, confirmsReservations }) => [usd, expiresAt, confirmsReservations]), [[30, START + WEEK, true], [null, START + 2 * WEEK, false]]);
+    const paid = { client: "agents/box", session: "s1", model: "claude-opus-5-6", budget: "shop", budgetId: "bdg_shop", kind: "override" } as const;
+    store.addPaid(CLAUDE, [{ ...paid, interval: START + INTERVAL, allowance: first.id, percent: 2.5, usd: 25 }]);
+    store.addPaid(CLAUDE, [{ ...paid, interval: START + WEEK + INTERVAL, allowance: second.id, percent: 1.5, usd: 15 }]);
     const period = { start: START, end: START + WEEK, resetsAt: START + WEEK, from: START, to: START + WEEK, divided: 10, before: 0, outside: 0, workPerPercent: 1, charges: [] };
     store.settle(CLAUDE, { period, isConfirmed: true, next: null, learned: null }, null);
     assert.equal(store.override(first.id)!.pools[0]!.settledUsed, 2.5);
@@ -552,7 +550,7 @@ suite("workspaces", () => {
     assert.ok(replacement !== null && replacement.number > third.number);
     // Moves share the monotonic state('order') counter with overrides and removals.
     const ov = store.addOverride({
-      changeId: "ov-1", workspace: "env-1", thread: "t1", provider: "claude", model: "claude-opus-5-6", amount: 2, at: START + 112, by,
+      changeId: "ov-1", workspace: "env-1", thread: "t1", provider: "claude", model: "claude-opus-5-6", amount: 2, at: START + 112, by, usd: null, expiresAt: START + WEEK, confirmsReservations: false,
       pools: [{ provider: "claude", account: "claude-1", window: "7d", periodStart: START, until: START + WEEK }],
     });
     assert.ok(ov.number > replacement.number, "override and move share the monotonic state('order') counter");
@@ -755,4 +753,92 @@ test("what held resets refill stays with each, also of those that expire togethe
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+});
+
+suite("what is kept of what is deleted", () => {
+  const CHECKOUT = "bdg_checkout";
+  /** A store in a folder, in which a budget has one thread, with a way to ask its file and to change it. */
+  const withBudget = (work: (store: Store, sql: (text: string) => Record<string, unknown>[]) => void): void =>
+    inFolder((folder) => {
+      const store = new Store(folder);
+      const db = new DatabaseSync(join(folder, "broam.db"));
+      db.exec(`INSERT INTO budget (id, kind, status, name, description, share, lends, never_borrows, rules_json, created_at) VALUES ('${CHECKOUT}', 'epic', 'active', 'Checkout', '', 10, 1, 0, '{}', 1), ('bdg_docs', 'ongoing', 'active', 'Docs', '', 10, 1, 0, '{}', 1)`);
+      store.join(joining("box", ["agents/box"]), START);
+      store.saveThreads([thread("one"), thread("child", { parent: "one" }), thread("other")]);
+      for (const [id, session] of [["one", "a"], ["child", "b"], ["other", "c"]] as const) store.saveSession("box", session, id, START);
+      try {
+        work(store, (text) => db.prepare(text).all().map((row) => ({ ...row })));
+      } finally {
+        db.close();
+        store.close();
+      }
+    });
+  const joining = (workspace: string, clients: readonly string[]): Joining => ({ workspace, name: workspace, address: "http://127.0.0.1:1", clients, token: workspace, session: "{}" });
+  const thread = (id: string, rest: Partial<Thread> = {}): Thread => ({ workspace: "box", id, project: "shop", title: id, parent: null, group: null, latestRun: null, latestRunAt: null, ...rest });
+  const lifetime = (store: Store): Record<string, number> => Object.fromEntries([...store.lifetimeSpend()].map(([id, usd]) => [id, Math.round(usd * 1000) / 1000]));
+
+  test("what each budget used in intervals that are deleted stays in what it used in all, and is added once", () =>
+    withBudget((store, sql) => {
+      sql(`INSERT INTO thread_attribution VALUES ('box', 'one', '${CHECKOUT}', 1, NULL)`);
+      sql("INSERT INTO thread_meta (workspace, thread, declared_budget, updated_at) VALUES ('box', 'one', 'bdg_docs', 1), ('box', 'other', 'bdg_docs', 1)");
+      // The child goes with the thread that started it. Nobody knows whose `d` is. A request without a price costs what others do for their tokens, a dollar for a thousand.
+      for (const index of [0, 1, 10]) store.recordInterval({ start: START + index * INTERVAL, usage: [used("a", 4), used("b", 2), used("c", 3), used("d", 1), used("a", 0, { model: "new", tokens: 500, unpricedTokens: 500 })] });
+      store.deleteBefore(START + 2 * INTERVAL);
+      assert.deepEqual(lifetime(store), { [CHECKOUT]: 13, bdg_docs: 6, bdg_unassigned: 2 });
+      assert.deepEqual(new Set(kept(store)), new Set([10]));
+      store.deleteBefore(START + 2 * INTERVAL);
+      assert.deepEqual(lifetime(store), { [CHECKOUT]: 13, bdg_docs: 6, bdg_unassigned: 2 });
+      // A budget that became a part of another leaves it what it used.
+      sql(`UPDATE budget SET status = 'merged', merged_into = 'bdg_docs' WHERE id = '${CHECKOUT}'`);
+      store.deleteBefore(START + 20 * INTERVAL);
+      assert.deepEqual(lifetime(store), { [CHECKOUT]: 13, bdg_docs: 15.5, bdg_unassigned: 3 });
+    }));
+
+  test("whoever knows better says which budget a use counts in, and nothing is deleted when that fails", () =>
+    withBudget((store) => {
+      store.recordInterval({ start: START, usage: [used("a", 4)] });
+      assert.throws(() => store.deleteBefore(START + INTERVAL, { budgetOf: () => { throw new Error("No."); } }), /No\./u);
+      assert.deepEqual([kept(store), lifetime(store), store.oldestInterval()], [[0], {}, START]);
+      store.deleteBefore(START + INTERVAL, { budgetOf: ({ interval: at, workspace, session, provider, model }) => (assert.deepEqual([at, workspace, session, provider, model], [START, "box", "a", "claude", "claude-opus-5-6"]), "bdg_docs") });
+      assert.deepEqual([kept(store), lifetime(store)], [[], { bdg_docs: 4 }]);
+    }));
+
+  test("what an account used that is gone stays in what its budgets used in all", () =>
+    withBudget((store, sql) => {
+      sql(`INSERT INTO thread_attribution VALUES ('box', 'one', '${CHECKOUT}', 1, NULL)`);
+      store.beginAccount("claude", "claude-1", START);
+      store.recordInterval(interval(0, 7));
+      store.endAccount({ provider: "claude", id: "claude-1", since: START }, START + DAY);
+      assert.deepEqual([kept(store), lifetime(store)], [[], { [CHECKOUT]: 7 }]);
+    }));
+
+  test("a calendar week is worked out for the last time and frozen before its first interval is deleted", () =>
+    withBudget((store, sql) => {
+      // START is a Monday at 09:00, and a week begins at 00:00.
+      const week = START - 9 * 3600;
+      for (const at of [week, week + WEEK, week + 2 * WEEK]) {
+        sql(`INSERT INTO weekly_snapshot VALUES (${at}, '${CHECKOUT}', 'Checkout', 'epic', 10, NULL, 1, 0, 0, 0, 0, 0)`);
+        sql(`INSERT INTO weekly_breakdown VALUES (${at}, 'repo', 'acme/shop', 1, 0, 0, 0)`);
+      }
+      store.recordInterval(interval(0, 7));
+      const asked: unknown[] = [];
+      store.deleteBefore(START + WEEK, { snapshot: (before) => void asked.push([before, kept(store)]) });
+      assert.deepEqual(asked, [[week + 2 * WEEK, [0]]], "all that it needs is still there");
+      for (const table of ["weekly_snapshot", "weekly_breakdown"]) assert.deepEqual(sql(`SELECT frozen FROM ${table} ORDER BY week_start`), [{ frozen: 1 }, { frozen: 1 }, { frozen: 0 }], table);
+      store.deleteBefore(week + 2 * WEEK);
+      assert.deepEqual(sql("SELECT frozen FROM weekly_snapshot ORDER BY week_start"), [{ frozen: 1 }, { frozen: 1 }, { frozen: 0 }], "a week that begins then loses nothing");
+    }));
+
+  test("what allowances paid stays once a week is settled, and the next week does not count it again", () =>
+    withBudget((store, sql) => {
+      const paid = (at: Seconds) => ({ interval: at, client: "agents/box", session: "a", model: null, budget: "checkout", budgetId: "bdg_checkout", kind: "override", allowance: "override-1", percent: 2, usd: 20 }) as const;
+      for (const at of [START, START + INTERVAL]) store.addPaid(CLAUDE, [paid(at)]);
+      const end = START + INTERVAL;
+      store.recordReadings([reading(START, 1)], true, START);
+      store.settle(CLAUDE, { isConfirmed: true, next: null, learned: null, period: { start: START, end, resetsAt: end, from: START, to: end, divided: 1, before: 0, outside: 0, charges: [], workPerPercent: 1 } }, null);
+      assert.deepEqual(store.paidBack(CLAUDE).map((one) => one.interval), [end]);
+      assert.deepEqual(sql("SELECT interval, usd FROM paid ORDER BY 1"), [{ interval: START, usd: 20 }, { interval: end, usd: 20 }]);
+      store.deleteBefore(end);
+      assert.deepEqual(sql("SELECT interval FROM paid"), []);
+    }));
 });

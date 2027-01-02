@@ -1,4 +1,4 @@
-import type { BudgetId, PoolId, Share } from "../interface/http-api.generated.ts";
+import type { BudgetId, PoolId, Share } from "../interface/v0-2/http-api.generated.ts";
 import { sumsOf } from "../pools/forecast.ts";
 import type { MeasuredPeriod } from "../pools/measure.ts";
 import type { Noted } from "./counting.ts";

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { beforeEach, suite, test } from "node:test";
 
 import { MONDAY } from "../../tests/told.ts";
-import type { Source } from "../interface/http-api.generated.ts";
+import type { Source } from "../interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, type Seconds } from "../pools/types.ts";
 import { Store, type Thread } from "../store/store.ts";
 import { labelNow, Labels, sourceKey, sourceOf } from "./labels.ts";

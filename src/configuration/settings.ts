@@ -7,6 +7,7 @@ export interface Setting {
   /** `null` for what may not stand on a command line, which every user of the machine can read. */
   readonly flag: string | null;
   readonly isList: boolean;
+  readonly isSwitch: boolean;
 }
 
 /** The schema that a reference leads to, with what stands beside the reference. `form` is what the first says of every value like it. */
@@ -15,16 +16,17 @@ function target({ $ref, ...beside }: JsonSchema, root: JsonSchema): JsonSchema {
   return shared === undefined ? beside : { ...shared, form: shared.description, ...beside };
 }
 
-/** Every setting that a schema has, but for a list of objects, which is in the file alone. */
+/** Every setting that a schema has, but for a list of objects and a mapping with names of its own, which are in the file alone. */
 export function settingsOf(schema: JsonSchema, prefix: string): Setting[] {
   const found = new Map<string, Setting>();
   const walk = (part: JsonSchema, path: readonly string[]): void => {
     const full = target(part, schema);
     for (const choice of full.oneOf?.map((one) => target(one, schema)) ?? [full]) {
       if (choice.properties !== undefined) for (const [name, property] of Object.entries(choice.properties)) walk(property, [...path, name]);
+      else if (choice.type === "object") continue;
       else if (choice.type !== "array" || target(choice.items!, schema).type === "string") {
         const name = path.join("-");
-        found.set(name, { path, variable: `${prefix}_${name.replaceAll("-", "_").toUpperCase()}`, flag: path.at(-1) === "value" ? null : name, isList: choice.type === "array" });
+        found.set(name, { path, variable: `${prefix}_${name.replaceAll("-", "_").toUpperCase()}`, flag: path.at(-1) === "value" ? null : name, isList: choice.type === "array", isSwitch: typeof choice["const"] === "boolean" });
       }
     }
   };
@@ -52,7 +54,7 @@ export function partial(schema: JsonSchema): JsonSchema {
   const optional = (part: JsonSchema): JsonSchema => {
     if (part.$ref === "#/$defs/VaultServer") return { ...optional(target(part, schema)) };
     if (part.properties === undefined) return part;
-    const { required: _, ...rest } = part;
+    const { required: _, anyOf: __, ...rest } = part;
     return { ...rest, properties: Object.fromEntries(Object.entries(part.properties).map(([name, property]) => [name, optional(property)])) };
   };
   return optional(schema);

@@ -1,0 +1,29 @@
+$schema: https://refinery.systems/ontology/decision-record
+relationships:
+  contextualizes:
+    - unified-budgets-and-attribution
+    - architecture
+description: >-
+  An operator can delegate the closure of an epic with a [Kynes](https://github.com/wyrd-company/kynes) token, and Broam closes the epic only when the token verifies. Kynes defines eight rules for that. Several of them, such as the unbroken chain of delegations and which grants each delegation kept, depend on which block of the Biscuit token a fact is in, and a Biscuit authorizer does not show that to a policy. Broam is written in TypeScript, and the Kynes service has no endpoint that verifies a token.
+considered-options:
+  "1": >-
+    **Run the released `kynes verify`.** Broam gives the program the token on standard input and reads its JSON result and its exit code.
+  "2": >-
+    **Verify in TypeScript with a Biscuit library.** The published WebAssembly library checks signatures and gives the revocation identifiers, and it shows the content of a block only as text. Kynes's design does not parse that text, because strings in it are not escaped and a label with a quote can read as another fact. Broam would decode the blocks itself and carry its own version of Kynes's rules.
+  "3": >-
+    **Ask the Kynes service to verify.** Kynes would get an endpoint to which every verifier sends its tokens, and a service that answers wrongly could grant what no operator signed.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    Kynes keeps its rules in one module and tests it against its own specification, and the program is that module. A second version of the rules is where the two would come to differ, and a difference here closes an epic that nobody allowed to be closed. With the operators' keys pinned, the signature holds even against the Kynes service. A check takes some hundredths of a second, and closures are rare.
+expected-outcomes:
+  positive:
+    - >-
+        Broam refuses exactly what `kynes verify` refuses, for the same reasons, and an agent can run the same check beforehand.
+    - >-
+        A change of the token format arrives with a new version of the program.
+  negative:
+    - >-
+        The image carries a second program of about 30 MB that needs updates of its own, and the tests need it too.
+    - >-
+        Broam prepares the program's settings, certificate authorities and environment, because what the program would inherit could turn off the revocation check.

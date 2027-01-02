@@ -45,7 +45,7 @@ suite("what is kept of turns", () => {
     assert.equal(store.holdsOf("env-1", "one", 0).some(({ id }) => id === "up"), true);
   });
 
-  test("keeps a thread's start models across reuse and keeps isPersonRun with its wait", () => {
+  test("keeps a thread's start models across reuse and keeps which move of its wait has ended", () => {
     const store = new TurnStore(null);
     store.saveStart({ workspace: "env-1", thread: "one", models: [{ instance: "claudeAgent", model: "claude-opus-5-6" }, { instance: "codex", model: "gpt-6.2-sol" }], messageIds: ["start-msg-1"], at: AT });
     assert.deepEqual(store.startOf("env-1", "one")?.models.map(({ instance }) => instance), ["claudeAgent", "codex"]);
@@ -54,14 +54,13 @@ suite("what is kept of turns", () => {
     assert.deepEqual(store.startOf("env-1", "one")?.models, [{ instance: "codex", model: "gpt-6.2-sol" }]);
     assert.deepEqual(store.startOf("env-1", "one")?.messageIds, ["start-msg-1", "start-msg-2"]);
 
-    store.keepWait(wait("1", { isPersonRun: true, endedMove: 12 }));
-    assert.equal(store.wait("env-1", "one")?.isPersonRun, true);
+    store.keepWait(wait("1", { endedMove: 12 }));
     assert.equal(store.wait("env-1", "one")?.endedMove, 12);
-    // Updating the same wait run via moveWait or decide preserves endedMove and isPersonRun monotonically.
+    // Updating the same wait run via moveWait or decide preserves endedMove monotonically.
     store.moveWait(wait("1"), wait("1", { model: "claude-fable-5-1" }));
-    assert.deepEqual([store.wait("env-1", "one")?.isPersonRun, store.wait("env-1", "one")?.endedMove], [true, 12]);
+    assert.equal(store.wait("env-1", "one")?.endedMove, 12);
     store.decide(decided("1"), wait("1", { endedMove: 8 }));
-    assert.deepEqual([store.wait("env-1", "one")?.isPersonRun, store.wait("env-1", "one")?.endedMove], [true, 12]);
+    assert.equal(store.wait("env-1", "one")?.endedMove, 12);
     store.moveWait(wait("1"), wait("1", { endedMove: 15 }));
     assert.equal(store.wait("env-1", "one")?.endedMove, 15);
     store.decide(decided("1", { decision: "asked" }), wait("1"));
@@ -71,7 +70,7 @@ suite("what is kept of turns", () => {
     assert.equal(store.decided("env-1", "1")?.endActed, true);
     // Moving to a newer wait run clears the old run's flags.
     store.decide(decided("2"), wait("2", { began: AT * 1000 + 1 }));
-    assert.deepEqual([store.wait("env-1", "one")?.isPersonRun, store.wait("env-1", "one")?.endedMove], [undefined, undefined]);
+    assert.equal(store.wait("env-1", "one")?.endedMove, undefined);
     store.moveWait(wait("2"), null);
     assert.equal(store.wait("env-1", "one"), null);
 

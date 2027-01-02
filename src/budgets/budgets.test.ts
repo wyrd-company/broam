@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { suite, test } from "node:test";
 
-import type { NewBudget, ShareChange, Source } from "../interface/http-api.generated.ts";
+import type { NewBudget, ShareChange, Source } from "../interface/v0-2/http-api.generated.ts";
 import { sourceKey } from "../labels/labels.ts";
 import { Store } from "../store/store.ts";
 import { Budgets, isSound, Refused, withEditedBudget, withFinished, withLending, withNewBudget, withoutOne, withShares, withoutLimit, type Budgeting, type Changed, type There } from "./budgets.ts";

@@ -1,6 +1,5 @@
-import { STEP } from "../budgets/lending.ts";
 import { NEARLY } from "../budgets/payments.ts";
-import type { BudgetId, PoolId } from "../interface/http-api.generated.ts";
+import type { BudgetId, PoolId } from "../interface/v0-2/http-api.generated.ts";
 import { MINUTE, type Seconds } from "../pools/types.ts";
 import type { Claim } from "../turns/types.ts";
 
@@ -24,7 +23,7 @@ export interface Work {
   readonly pools: readonly PoolId[];
 }
 /** What a run on a loan has set aside, with whether that run is known to go on. A claim keeps its room from when it is made, and only a run that goes on keeps the turn. */
-type Used = Pick<Claim, "budget" | "parts" | "endedAt"> & { readonly workspace?: string; readonly isRunning: boolean };
+type Used = Pick<Claim, "budget" | "endedAt"> & { readonly parts: Readonly<Record<PoolId, number>> } & { readonly workspace?: string; readonly isRunning: boolean };
 interface Lendable {
   readonly id: PoolId;
   /** What can be borrowed, without what runs have claimed. */
@@ -84,7 +83,7 @@ export function borrowersOf({ pools, works, claims, before, now, joined }: { rea
     const turn = turns.get(id);
     return turn === undefined || turn.usedAt !== null ? [] : [...turn.passed.filter((budget) => budget !== turn.budget), turn.budget];
   };
-  const canHave = (id: PoolId, budget: BudgetId): boolean => has(id, budget) || (!kept.has(id) && (byId.get(id)?.left ?? 0) >= STEP - NEARLY);
+  const canHave = (id: PoolId, budget: BudgetId): boolean => has(id, budget) || (!kept.has(id) && (byId.get(id)?.left ?? 0) > NEARLY);
   const give = (id: PoolId, budget: BudgetId): void => void (has(id, budget) || turns.set(id, { budget, since: now, usedAt: null, passed: passedOn(id) }));
   /** The first of some budgets for a pool. */
   const firstOf = ({ id, waiting }: Lendable, among: (budget: BudgetId) => boolean): BudgetId | null => {
@@ -103,7 +102,7 @@ export function borrowersOf({ pools, works, claims, before, now, joined }: { rea
         give(id, next);
         kept.add(id);
       }
-    } else if (!turns.has(pool.id) && pool.left >= STEP - NEARLY) {
+    } else if (!turns.has(pool.id) && pool.left > NEARLY) {
       const least = firstOf(pool, () => true);
       if (least !== null) give(pool.id, least);
     }

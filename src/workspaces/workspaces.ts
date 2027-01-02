@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 
 import type { Tasks } from "../background/tasks.ts";
-import type { ErrorAnswer, JoinAnswer, JoinRequest } from "../interface/http-api.generated.ts";
+import type { ErrorAnswer, JoinAnswer, JoinRequest } from "../interface/v0-2/http-api.generated.ts";
 import { onChange, type Log } from "../log.ts";
 import { INTERVAL, WEEK, type Seconds } from "../pools/types.ts";
 import { describe, pair, T3Code, type Followed } from "../sources/t3code.ts";

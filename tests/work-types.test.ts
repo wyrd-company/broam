@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { suite, test } from "node:test";
 
-import type { AdmittedStart, BudgetList, Division, Label, NewBudget, OldLimit, StartAnswer, StartRequest, TurnAnswer, WaitingStart } from "../src/interface/http-api.generated.ts";
+import type { AdmittedStart, BudgetList, Division, Label, NewBudget, OldLimit, StartAnswer, StartRequest, TurnAnswer, WaitingStart } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Serving } from "./serving.ts";
@@ -71,7 +71,7 @@ suite("budgets by type of work", () => {
     assert.deepEqual([now["storefront"], now["docs"], now["unassigned"]], [0, 0, 0]);
 
     const waits = (await ask(broam, "the-next", { project: "tools" })) as WaitingStart;
-    assert.deepEqual([waits.status, waits.reasons.map(({ text }) => text), waits.reopens], ["waiting", ["Dependency updates has used its 10% of Claude's week"], { at: "2027-03-08T09:00:00Z", about: false }]);
+    assert.deepEqual([waits.status, waits.reasons.map(({ text }) => text), waits.reopens], ["waiting", ["Dependency updates has used its 10% rolling share"], { at: "2027-03-08T10:55:01Z", about: true }]);
     const own = (await division(broam)).budgets.find(({ id }) => id === "dependency-updates")!;
     assert.deepEqual([own["never-borrows"], own.pools[0]!.own.loan!["open-now"], own.pools[0]!.own.loan!["by-the-reset"]], [true, 0, 0]);
     assert.equal((await ask(broam, "other-work", { project: "tools", "work-type": "building" })).status, "admitted", "work of another type goes on");
@@ -216,12 +216,14 @@ suite("budgets by type of work", () => {
     await broam.restart();
     await broam.broam.look();
     near(before - (await left("dependency-updates")), 1, 0.05);
-    // A person takes the share away before the run begins. What was set aside for it still lets it begin, and the next turn is held by the type's budget, not by the project's.
-    await broam.change("shares.save", { changes: [{ target: { kind: "budget", budget: "dependency-updates" }, pool: null, share: 0 }] });
+    // A person lowers the share below what was set aside before the run begins. That never holds its own run, and the next turn is held by the type's budget, not by the project's.
+    const share = (to: number): Promise<unknown> => broam.change("shares.save", { changes: [{ target: { kind: "budget", budget: "dependency-updates" }, pool: null, share: to }] });
+    await share(0.5);
     assert.equal((await begin(broam, typed, "shop")).action, "begin");
     assert.equal(broam.xolotl.holds.held.includes(sessionDigest("claude-code", typed["thread-id"])), false);
+    await share(0);
     const view = await broam.person("thread", { thread: { workspace: broam.box.id, thread: typed["thread-id"] } });
-    assert.deepEqual(view.blocked!.reasons.map(({ text }) => text), ["Dependency updates has no share of Claude's week"]);
+    assert.deepEqual(view.blocked!.reasons.map(({ text }) => text), ["Dependency updates has no rolling share"]);
   }));
 
   test("a type that comes, changes or is moved counts from its interval on, from the beginning or for the week", withProjects(async (broam) => {
@@ -373,6 +375,8 @@ async function heldBy(broam: Serving, type: string): Promise<string[]> {
 
 suite("the limits by type of work of an installation that is updated from 0.1.3", () => {
   const DAWDLES = "Dependency updates has used its 10% of Claude's week";
+  /** The same of the budget that took the place of the limit, which has one share of all providers. */
+  const IS_USED_UP = "Dependency updates has used its 10% rolling share";
   const LIMITS: Record<string, OldLimit> = {
     accessibility: { "work-type": "accessibility", name: "Accessibility", share: 30, exceptions: [] },
     building: { "work-type": "building", name: "Building", share: 60, exceptions: [] },
@@ -512,7 +516,7 @@ suite("the limits by type of work of an installation that is updated from 0.1.3"
     }
     // What held the work of the type before holds it still.
     await broam.change("budget.add", { budget: updates({ "never-borrows": true }) });
-    assert.deepEqual(await heldBy(broam, "dependency-updates"), [DAWDLES]);
+    assert.deepEqual(await heldBy(broam, "dependency-updates"), [IS_USED_UP, IS_USED_UP]);
     assert.deepEqual(await limits(broam), ["accessibility", "building", "orchestration", "review"]);
   }));
 });

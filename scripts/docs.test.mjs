@@ -5,7 +5,7 @@ import { suite, test } from "node:test";
 import { parse } from "yaml";
 
 import { settingsOf } from "../src/configuration/settings.ts";
-import { assertGateEvent, assertRequest } from "../tests/definition.ts";
+import { assertGateEvent, assertRequest } from "../tests/definition-v0-2.ts";
 import { checkComposeExample, checkGuideVersions, checkUserDocs } from "./check-docs.mjs";
 import { generate } from "./generate-docs.mjs";
 import { hookConfiguration, ROOT, serviceConfiguration } from "./specifications.mjs";

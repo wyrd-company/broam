@@ -1,4 +1,4 @@
-import type { CodingAgent, TurnAnswer, TurnEndAnswer, TurnEndRequest, TurnRequest } from "../interface/http-api.generated.ts";
+import type { CodingAgent, TurnAnswer, TurnEndAnswer, TurnEndRequest, TurnRequest } from "../interface/v0-2/http-api.generated.ts";
 
 /** Which end of a turn a coding agent runs its hook at. */
 export type Moment = "begin" | "end";

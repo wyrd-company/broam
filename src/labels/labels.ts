@@ -1,4 +1,4 @@
-import type { Label, LabelSource, Source, WorkType } from "../interface/http-api.generated.ts";
+import type { Label, LabelSource, Source, WorkType } from "../interface/v0-2/http-api.generated.ts";
 import { intervalAt, type Seconds } from "../pools/types.ts";
 import { LABEL_PARTS, type KnownEvent, type LabelPart, type Place, type Purpose, type Speaker, type Store } from "../store/store.ts";
 

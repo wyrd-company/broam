@@ -24,8 +24,10 @@ export interface Tables {
    * SQL that turns a file of one version into one of the next, the oldest first. The tables of Broam 0.1.0 are version 1,
    * and each entry adds one. So a change of `schema` needs an entry here, and an entry that was released never changes.
    */
-  readonly migrations: readonly string[];
+  readonly migrations: readonly (string | Migration)[];
 }
+/** What SQL alone cannot say of a step to the next version. It is called in the transaction of all the steps. `folder` has the file, and `now` is in Unix seconds. */
+export type Migration = (db: Database, at: { readonly folder: string; readonly now: number }) => void;
 
 /** The previews before 0.1.0 took their version from a hash of the tables, and had no mark. Every one that was published is far above this, and no count comes near it. */
 const HIGHEST_COUNT = 1_000_000;
@@ -99,8 +101,8 @@ export class Database {
   readonly #writes = new Map<string, number>();
   #otherWrites = 0;
 
-  /** `folder` is `null` for one that is kept in memory. */
-  constructor(folder: string | null, tables: Tables, access: Access) {
+  /** `folder` is `null` for one that is kept in memory. `now` is the time of a migration. */
+  constructor(folder: string | null, tables: Tables, access: Access, now: () => number = () => Math.floor(Date.now() / 1000)) {
     const { name, mark, schema, migrations } = tables;
     if (folder !== null) check(folder, tables);
     const file = folder === null ? ":memory:" : join(folder, name);
@@ -118,7 +120,11 @@ export class Database {
         // Not in a "-wal", so that the file itself has the new version as soon as it holds, for `check` to read.
         this.exec("PRAGMA journal_mode = DELETE");
         this.transaction(() => {
-          for (const sql of found === 0 ? [schema] : migrations.slice(found - 1)) this.exec(sql);
+          for (const step of found === 0 ? [schema] : migrations.slice(found - 1)) {
+            if (typeof step === "string") this.exec(step);
+            // One in memory is always new.
+            else step(this, { folder: folder!, now: now() });
+          }
           this.exec(`PRAGMA application_id = ${mark}; PRAGMA user_version = ${version}`);
         });
       }

@@ -8,6 +8,7 @@ relationships:
   contextualized-by:
     - staged-change-sets-and-push-wakeups
     - old-limits-hold-until-a-person-ends-them
+    - verify-kynes-tokens-with-the-kynes-program
 objective: >-
   Replace lasting product hierarchies with a unified budget/epic model with permanent IDs, deterministic fact-based attribution with ongoing intersection sub-slices, managed work types, personal budgets, live epic ETAs, unified staged change sets for both operators and agents, retroactive 90-day budget repairs, compact MCP tools, and in-place 0.2.0 migration.
 background:
@@ -25,8 +26,8 @@ design-challenges:
     Every budget receives an immutable ULID (`bdg_<ulid>`) at creation that is never reused, even after deletion. `Unassigned` is a permanent system row in `budget` with fixed ID `bdg_unassigned` (`kind = "system"`, `status = "active"`, `name = "Unassigned"`) that cannot be closed, converted, merged or deleted, so `thread_attribution`, `share_history` and `weekly_snapshot` all reference valid `budget(id)` rows. For user budgets, display names, `kind` (`ongoing` or `epic`), `parent_id`, `status` (`active`, `closed`, `merged`) and rules are mutable fields.
 
     - **Closing a budget or epic:** Sets `status = "closed"` and `closed_at = now`, clears `auto_close_grant`, and releases its share (`share -> 0`) to `bdg_unassigned`. To prevent closing an active budget from double-freeing its share—while also preventing a heavily borrowed epic from locking out unrelated `Unassigned` work—Broam transfers up to `min(real_spent_7d_own, A_b)` of its trailing seven-day rolling spend onto `bdg_unassigned` (keeping any borrowed excess above `A_b` only in combined `total_closed_7d` and existing lenders' `lent_usd` until it ages out). The epic's cumulative lifetime total (`budget_lifetime_spend` + retained intervals) remains attached to the closed budget ID for Reporting. No running turn is stopped. Later turns in a closed epic's thread group fall through attribution to the next matching active rule (work type, place, person or `Unassigned`) and are gated by that active budget—never held indefinitely on a closed zero-share epic.
-    - **Reopening:** Re-activates a closed budget (`status = "active"`, `closed_at = NULL`) inside a staged change set whenever room fits (or alongside share adjustments in the same change set), and **restores** any trailing seven-day rolling spend that was transferred to `bdg_unassigned` upon closing back onto the reopened budget so closing and reopening never mints fresh capacity. Reopening always leaves `auto_close_grant = NULL` so an agent cannot re-close an epic an operator reopened.
-    - **Converting (`budget.convert`):** Switches `kind` between `ongoing` and `epic` while preserving permanent ID and history; converting `epic -> ongoing` automatically clears `auto_close_grant`.
+    - **Reopening:** Re-activates a closed budget (`status = "active"`, `closed_at = NULL`) inside a staged change set whenever room fits (or alongside share adjustments in the same change set), and **restores** any trailing seven-day rolling spend that was transferred to `bdg_unassigned` upon closing back onto the reopened budget so closing and reopening never mints fresh capacity. Reopening, and undoing a closure, always leave `auto_close_grant = NULL` and set `close_authority_from = now`, so neither an earlier thread grant nor a Kynes token issued before then lets an agent re-close an epic an operator reopened.
+    - **Converting (`budget.convert`):** Switches `kind` between `ongoing` and `epic` while preserving permanent ID and history; converting `epic -> ongoing` automatically clears `auto_close_grant` and sets `close_authority_from = now`, so a later conversion back to an epic starts without delegated closure authority.
     - **Merging (`budget.merge`):** Marks source budget `B` as `status = "merged"`, `merged_into = A`, clears `B.auto_close_grant`, moves `B`'s share, attribution rules, explicit thread pins, `budget_alias` pointers, rolling seven-day spend and lifetime spend into active budget `A` in one atomic transaction. Any later reference to `B` resolves transparently to `A`.
     - **Deleting (`budget.delete`):** Permitted only when a budget has zero attributed intervals across all history, zero `budget_lifetime_spend`, and zero active child sub-slices.
   deterministic-attribution-with-sub-slices: |-
@@ -73,13 +74,103 @@ design-challenges:
     - **`division_revision` & overtaken proposals:** `division_revision` increments atomically on every applied change set, authorized agent `close_epic`, applied `share_schedule` batch, direct setting mutation (`promotion`, `expected_reset`, `workspace.hold/remove`, `undo`), and workspace join/rejoin. Whenever `current_division_revision > change_set.base_revision`, previews and UI explicitly flag the proposal `overtaken: true` and show what changed since staging (even after refreshing the preview, #191).
     - **Atomic preview & apply:** Preview executes the full operation list inside a rolled-back SQLite `tried(...)` transaction (`src/store/database.ts`), validating all invariants (top-level shares + `Unassigned` + `reserve_pct == 100%`, sub-slice shares `<= 100%` of parent, no duplicate `thread_group`, work-type or exact-place coverage, no circular merge, `github_url` strictly `https://`, overlapping short-window reservations `<= 80%`) and returning a complete diff of every mutated field. `Apply` requires `{ change_set_id, expected_cs_revision, expected_division_revision }`, verifies `status = 'pending'` and both revisions inside one `BEGIN IMMEDIATE` transaction (refusing with `409 Conflict` `change-set-changed` or `division-changed` otherwise), applies all operations, increments `division_revision`, writes one `audit_event`, triggers recomputation, and queues subscriber wakeups.
   delegated-epic-closure-authority: |-
-    `auto_close_grant` is an operator-only field set solely through an applied change set (never by an agent) and bound to the epic's immutable `budget.id`. In Broam 0.3 it holds one explicit thread grant:
+    An operator delegates the closure of an epic in one of two ways, and each is bound to the epic's immutable `budget.id`. Both are checked only by `close_epic` (`POST /v1/budgets/<id>/close`):
+
+    | Authority | Who gives it, and where | Who can use it | How it ends |
+    | --- | --- | --- | --- |
+    | Thread grant (`auto_close_grant`) | An operator, in an applied change set | One `(workspace, thread)` | `budget.close`, `budget.reopen`, `budget.convert` (`epic -> ongoing`), `budget.merge`, or an operator who clears it |
+    | [Kynes](https://github.com/wyrd-company/kynes) token that holds `close-epic=<budget.id>` | An operator whose key is in `kynes.pinned-keys`, in Kynes | The T3 Code thread that is the token's current recipient | Its expiry, its revocation in Kynes, or a reopening or conversion of the epic after it was issued |
+
+    **Thread grant.** `auto_close_grant` is an operator-only field set solely through an applied change set (never by an agent). It holds one explicit thread:
 
     ```json
     { "kind": "thread", "workspace": "<ws>", "thread": "<thread_id>" }
     ```
 
-    When `close_epic` is called, Broam verifies that the authenticated workspace bearer token matches `workspace` AND the caller's `T3CODE_THREAD_ID` matches `thread` on that `budget.id`. When the grant matches, Broam closes the epic immediately in one transaction, increments `division_revision`, clears `auto_close_grant`, and writes an `audit_event` naming the grant and thread. When no valid grant matches, `close_epic` creates a staged `change_set` proposing closure instead of closing unilaterally. `budget.close`, `budget.reopen`, `budget.convert` (`epic -> ongoing`), and `budget.merge` all clear `auto_close_grant` automatically. Legacy 0.2 `POST /v1/owners/<owner>/finish` calls from older `broam-hook` binaries resolve `<owner>` via `budget_alias` and act **only** when `budget_alias.is_direct = 1` and the target budget has `kind = "epic"` (direct close with a matching thread grant, otherwise staged close proposal); if `<owner>` has no alias or resolves through an inherited parent alias (`is_direct = 0`, such as an unbudgeted epic under a product), `/finish` answers that there is no epic budget to close and never proposes closing the parent budget.
+    It matches when the authenticated workspace bearer token names `workspace` AND the caller's `T3CODE_THREAD_ID` is `thread`.
+
+    **Kynes grant.** The grant's name is `close-epic` and its value is the epic's `budget.id` exactly as `show_budget` prints it, such as `close-epic=bdg_01KE3V8Q4N7X2M5R9T0C6B1DFG`. Kynes compares names and values character for character and knows no patterns, so a grant covers one budget and never a later one with the same name. The value is compared with the ID of the budget that would close: a reference to a merged budget resolves to the active one, which a token for the merged ID does not cover. An agent asks an operator for the grant with `kynes request --grant close-epic=<budget.id>`, or `--delegable-grant` when it will pass the grant on to a child thread. Broam reads no other grant and no directive of a token. Directives are rules in prose for the holder.
+
+    **The call.** `close_epic` takes `budget_id`, `rationale` and an optional `kynes_token_file`, an absolute path. A file keeps the token out of the tool call that T3 Code and the coding agent record. It is what `kynes collect` leaves behind, and a thread that got its token in a message writes one with mode `0600`. `broam-hook mcp` reads at most 64 KiB of it, removes surrounding whitespace, and sends the content only when it begins with `kynes.` and has no whitespace inside. Otherwise the tool fails, names the path, and repeats nothing from the file. The HTTP body has `thread`, `rationale` and an optional `kynes-token` of at most 65536 characters. `rationale` becomes the rationale of a proposal, or stands in the summary of a closure's audit event. The token is in the body because a token with many directives is longer than the headers that HTTP servers and proxies accept.
+
+    **What decides.** The first row that is so decides, and a status of 200 carries the `outcome`:
+
+    | What is so | `outcome` | What happens |
+    | --- | --- | --- |
+    | The thread is unknown in the calling workspace, or the budget is not an epic | None: a 404 or 422 refusal | Nothing |
+    | The epic is closed | `closed`, with `already: true` | Nothing |
+    | The thread grant matches | `closed` | The epic closes. A token that came along is not checked |
+    | There is no token | `proposed` | A staged `change_set` proposes the closure |
+    | The token is accepted | `closed` | The epic closes |
+    | The token is refused | `proposed` | A staged `change_set` proposes the closure |
+    | The token cannot be checked | `not-checked` | Nothing. The agent calls again later, or without the token to propose the closure |
+
+    The answer's `kynes` member is `null` when no token was checked. Otherwise it has a `result` and a `message`, a sentence for the agent. `result` is one of:
+
+    | `result` | Meaning |
+    | --- | --- |
+    | `accepted` | The token holds the grant for this thread |
+    | `malformed`, `unknown-operator`, `bad-signature`, `unsupported-version`, `expired`, `revoked`, `broken-chain`, `not-holder` | Refused. The reason is Kynes's own, as its token specification defines it. `unknown-operator` also stands for an operator without a pinned key |
+    | `not-held` | Refused. The token is valid and does not hold `close-epic=<budget.id>` |
+    | `issued-too-early` | Refused. The token's `issued` is not later than the epic's `close_authority_from` |
+    | `not-configured` | Refused. The service has no `kynes` settings |
+    | `unavailable` | Not checked. Kynes did not answer in time, or the check itself failed |
+
+    So a token that is known to give no authority ends as an ordinary proposal in one call, and an outage of Kynes puts no needless proposal before an operator. Neither closes the epic.
+
+    **How a token is verified.** Broam runs the released `kynes` program, as [the decision to verify with it](../decisions/verify-kynes-tokens-with-the-kynes-program.yml) explains:
+
+    1. Without `kynes` settings, the result is `not-configured`. Text that does not match `^kynes\.([a-z0-9][a-z0-9-]*)\.[A-Za-z0-9_=-]+$` is `malformed`. An operator handle (the first group) that is not in `kynes.pinned-keys` is `unknown-operator`. Broam checks this itself, because `kynes verify` asks the Kynes service for a key that is not pinned, and anyone who can sign in there can have one.
+    2. Broam starts the program with the token on standard input and never in an argument, the environment or a file:
+
+       ```text
+       kynes verify --token-stdin --json --config <state-dir>/kynes/client.yml --as t3-thread:<thread> --grant close-epic=<budget.id>
+       ```
+
+       `--as` takes the calling thread's ID unchanged, with every colon and percent sign in it, so `thread:child-1` is the identity `t3-thread:thread:child-1`. It replaces the identities that the program would find in its environment. A Kynes identity names no workspace, so the workspace comes from the bearer token: Broam checks a token only for a thread that it knows in the calling workspace. Only an identity of the kind `t3-thread` can match, so a token for a workflow is `not-holder`, and a workflow closes an epic through a thread that it starts and delegates to.
+    3. The program's whole environment is `SSL_CERT_FILE`. An inherited variable such as `KYNES_OFFLINE` would win over the file and turn off the revocation check.
+    4. Broam ends the program when `kynes.timeout` has passed since the call arrived. Checks run one at a time, and waiting for another check counts towards the timeout.
+    5. The exit code and the JSON result decide together:
+
+       | Exit | Result |
+       | --- | --- |
+       | `0` | `accepted`, when the result has `valid: true`, `holder-checked: true`, `recipient` equal to `t3-thread:<thread>`, the asked grant `held: true`, the `operator` from step 1, and `revocation-checked: true` unless `kynes.revocation` is `skip`. Anything else is `unavailable` |
+       | `1` | The result's `reason` |
+       | `4` | `not-held` |
+       | Any other exit, a signal, a program that cannot start, or output that does not parse | `unavailable` |
+    6. An accepted token whose `issued` is not later than `close_authority_from` is `issued-too-early`. A delegation keeps the `issued` of the token it came from, so passing an old token on does not renew it. Kynes and Broam run on clocks that agree, as every time that Broam is sent requires.
+
+    **Revocation.** With `kynes.revocation: required`, the program reads Kynes's revoked list afresh for every check, and the epic stays open when it cannot. Kynes revokes the operator's own block, so revoking a token also ends every token delegated from it. With `skip`, the program makes no network call, a revoked token closes the epic until it expires, and Broam says so in its log at each start and in the audit event of each closure.
+
+    **Closing.** The check runs before the transaction, so no lock waits for the network. One `BEGIN IMMEDIATE` transaction then reads the budget again. It closes the epic only when the same `budget.id` is still an active epic and the thread grant still matches or the token's `issued` is still later than `close_authority_from`, and otherwise decides the call anew. In the same transaction Broam closes the epic, increments `division_revision`, clears `auto_close_grant` whichever authority was used, and writes the `audit_event`. A revocation that Kynes records after the list was read does not stop that closure. An operator can reopen the epic.
+
+    **What is recorded.** The `audit_event` has `origin: "agent"`, the closure in `diff_json` (`status`, `share`, `closed_at` and `auto_close_grant`, before and after), and the authority in `actor_json`:
+
+    ```json
+    {
+      "kind": "agent",
+      "workspace": "studio",
+      "thread": "thread:child-1",
+      "authority": {
+        "kind": "kynes",
+        "operator": "alice",
+        "grant": "close-epic=bdg_01KE3V8Q4N7X2M5R9T0C6B1DFG",
+        "label": "Close the checkout epic",
+        "issued": "2026-06-01T11:00:00Z",
+        "expires": "2026-06-02T11:00:00Z",
+        "subject": "t3-thread:lead",
+        "recipient": "t3-thread:thread:child-1",
+        "delegations": [{ "from": "t3-thread:lead", "to": "t3-thread:thread:child-1" }],
+        "revocation-checked": true
+      }
+    }
+    ```
+
+    `expires` is `null` for a token without an expiry. A closure by thread grant has `"authority": { "kind": "thread-grant" }`, and a proposal has `"authority": null`, with the refusal beside it as `"kynes-refused": "<result>"` when a token was refused. The operator's signature proves `operator`, `grant`, `label`, `issued` and `subject`. The delegations are what the holders stated, because a holder names its own identity in Kynes, just as the calling thread does in Broam.
+
+    **Where a token never is.** The raw token exists in the request and in the program's standard input. No table, `operations_json`, `diff_json`, `actor_json`, answer, error or log line holds it, a part of it or a hash of it. A refusal of a request body names the member and not its value. Broam discards what the program writes to standard error and logs the exit code, the `result`, the workspace, the thread and the `budget.id`. `broam-hook mcp` logs the method and the path alone.
+
+    Legacy 0.2 `POST /v1/owners/<owner>/finish` calls from older `broam-hook` binaries resolve `<owner>` via `budget_alias` and act **only** when `budget_alias.is_direct = 1` and the target budget has `kind = "epic"` (direct close with a matching thread grant, otherwise staged close proposal; the route takes no Kynes token); if `<owner>` has no alias or resolves through an inherited parent alias (`is_direct = 0`, such as an unbudgeted epic under a product), `/finish` answers that there is no epic budget to close and never proposes closing the parent budget.
   retention-and-historical-reporting: |-
     - **90-day raw interval retention:** Broam extends `interval`, `usage`, `label_event` and `paid` retention in `broam.db` from 5 weeks (`src/pools/pools.ts`) to **90 days**, matching Xolotl's request log retention.
     - **UTC calendar-week snapshots (`weekly_snapshot` and `weekly_breakdown`):** Reporting slices weeks as Monday `00:00:00 UTC` to Monday `00:00:00 UTC` (displayed in the browser's timezone with UTC boundary label). Within the 90-day retained window, `weekly_snapshot` and `weekly_breakdown` (dimensional rollups by `repo`, `provider`, and `work_type`) are recomputed after any retroactive change set using the historical share active in each week (`share_history`) and current corrected attribution.
@@ -91,7 +182,7 @@ design-challenges:
 proposed-design:
   schema-additions: |-
     Key new/updated tables in `broam.db` (migrated in-place from 0.2.0):
-    - `budget (id TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, parent_id TEXT REFERENCES budget(id), priority INTEGER NOT NULL DEFAULT 0, share REAL NOT NULL, lends INTEGER NOT NULL, never_borrows INTEGER NOT NULL, rules_json TEXT NOT NULL, outcomes TEXT, github_url TEXT, thread_group TEXT, estimate_usd REAL, tasks_total INTEGER, tasks_done INTEGER, auto_close_grant TEXT, merged_into TEXT REFERENCES budget(id), created_at INTEGER NOT NULL, closed_at INTEGER)` — includes permanent system row `bdg_unassigned`.
+    - `budget (id TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, parent_id TEXT REFERENCES budget(id), priority INTEGER NOT NULL DEFAULT 0, share REAL NOT NULL, lends INTEGER NOT NULL, never_borrows INTEGER NOT NULL, rules_json TEXT NOT NULL, outcomes TEXT, github_url TEXT, thread_group TEXT, estimate_usd REAL, tasks_total INTEGER, tasks_done INTEGER, auto_close_grant TEXT, close_authority_from INTEGER, merged_into TEXT REFERENCES budget(id), created_at INTEGER NOT NULL, closed_at INTEGER)` — includes permanent system row `bdg_unassigned`. `close_authority_from` is `NULL` until the budget is first reopened or converted from an epic, also for migrated budgets, and then holds the time before which a Kynes token gives no closure authority.
     - `budget_alias (legacy_owner TEXT PRIMARY KEY, budget_id TEXT NOT NULL REFERENCES budget(id), is_direct INTEGER NOT NULL DEFAULT 1)` — `is_direct = 1` when `legacy_owner` was the budget itself (or `unassigned`), `0` when an unbudgeted `<product>/<epic>` maps to its budgeted parent product.
     - `budget_lifetime_spend (budget_id TEXT PRIMARY KEY REFERENCES budget(id), pre_retention_usd REAL NOT NULL DEFAULT 0)`
     - `budget_grandfather (id TEXT PRIMARY KEY, budget_id TEXT NOT NULL REFERENCES budget(id), cut_at INTEGER NOT NULL, old_share REAL NOT NULL, new_share REAL NOT NULL)`
@@ -99,25 +190,28 @@ proposed-design:
     - `share_history (budget_id TEXT NOT NULL REFERENCES budget(id), effective_at INTEGER NOT NULL, share REAL NOT NULL, PRIMARY KEY (budget_id, effective_at))`
     - `weekly_snapshot (week_start INTEGER NOT NULL, budget_id TEXT NOT NULL REFERENCES budget(id), name TEXT NOT NULL, kind TEXT NOT NULL, share REAL NOT NULL, capacity_usd REAL, used_usd REAL NOT NULL, lent_usd REAL NOT NULL, borrowed_usd REAL NOT NULL, expired_usd REAL NOT NULL, override_usd REAL NOT NULL, frozen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (week_start, budget_id))`
     - `weekly_breakdown (week_start INTEGER NOT NULL, dimension TEXT NOT NULL, key TEXT NOT NULL, used_usd REAL NOT NULL, unassigned_usd REAL NOT NULL, override_usd REAL NOT NULL, frozen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (week_start, dimension, key))` — `dimension` in `("repo", "provider", "work_type")`.
-    - `thread_meta (workspace TEXT NOT NULL, thread TEXT NOT NULL, repo TEXT, project TEXT, thread_group TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY (workspace, thread))`
+    - `thread_meta (workspace TEXT NOT NULL, thread TEXT NOT NULL, repo TEXT, project TEXT, thread_group TEXT, declared_budget TEXT REFERENCES budget(id), updated_at INTEGER NOT NULL, PRIMARY KEY (workspace, thread))` — `declared_budget` is what the thread declared (step 4), also a migrated 0.2 label of an agent or a workflow.
     - `work_type (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, description TEXT NOT NULL, review_needed INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, archived_at INTEGER)`
     - `change_set (id TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 1, fingerprint TEXT NOT NULL, status TEXT NOT NULL, origin TEXT NOT NULL, author_json TEXT NOT NULL, workspace TEXT, thread TEXT, base_revision INTEGER NOT NULL, supersedes_change_set_id TEXT, supersedes_revision INTEGER, superseded_by TEXT, rationale TEXT NOT NULL, operations_json TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, decided_at INTEGER, decided_by_json TEXT, decision_note TEXT)`
     - `change_set_subscriber (change_set_id TEXT NOT NULL REFERENCES change_set(id), workspace TEXT NOT NULL, thread TEXT NOT NULL, pending_notice TEXT, wake_attempt INTEGER NOT NULL DEFAULT 0, notified_at INTEGER, next_try_at INTEGER, PRIMARY KEY (change_set_id, workspace, thread))`
     - `audit_event (id TEXT PRIMARY KEY, at INTEGER NOT NULL, actor_json TEXT NOT NULL, origin TEXT NOT NULL, change_set_id TEXT, summary TEXT NOT NULL, diff_json TEXT NOT NULL)`
     - `thread_attribution (workspace TEXT NOT NULL, thread TEXT NOT NULL, budget_id TEXT NOT NULL REFERENCES budget(id), set_at INTEGER NOT NULL, change_set_id TEXT, PRIMARY KEY (workspace, thread))` — `change_set_id` is `NULL` for migrated 0.2 operator pins and required (`cs_...`) for all 0.3 writes.
+    - `combined_interval (start INTEGER PRIMARY KEY, capacity_usd REAL, lent_json TEXT NOT NULL)` — what combined capacity was when the interval was counted, `NULL` while no pool had a learned rate, and what each budget lent in it in USD.
+    - `project` gains `repo TEXT`, the repository that T3 Code names for it, which places a thread by step 7.
+    - `paid` gains `budget_id TEXT` and `usd REAL`, and `override` gains `usd REAL`, `expires_at INTEGER` and `confirms_reservations INTEGER NOT NULL DEFAULT 0`. `paid.usd` is `NULL` on a pool inside another, where the same payment stands too, and where no rate is learned. `override.usd` is what the override may pay in all, so what is left is `usd` minus the `usd` of its `paid` rows; it is `NULL` for `no-limit` and where no rate is learned.
   agent-mcp-tools: |-
     All agent operations stay on `broam-hook mcp` with compact schemas and concise text output:
 
     | Tool | Kind | Scope & Purpose |
     | --- | --- | --- |
-    | `show_budget` | Read | Cross-workspace: returns this thread's attribution and gate, all active budgets and epics (outcomes, `https` GitHub link, thread group, rules/sub-slices, share, rolling 7d spend, epic cumulative spend vs bet, live ETA, `bet_status`), live provider pacing signals, managed work types, and pending/recently-decided change sets. |
+    | `show_budget` | Read | Cross-workspace: returns this thread's attribution and gate, all active budgets and epics (outcomes, `https` GitHub link, thread group, rules/sub-slices, share, rolling 7d spend, epic cumulative spend vs bet, live ETA, `bet_status`), live provider pacing signals, managed work types, and the pending change sets. What an operator decided of one reaches its subscribers in the message that wakes them. |
     | `list_threads` | Read | Cross-workspace (all joined workspaces visible to the Broam instance): lists/filters threads by workspace, budget, Unassigned, held, group, project, repo or date window with thread ID, title, group/project/repo, model, assigned budget and recent spend. |
     | `show_report` | Read | Cross-workspace: returns UTC calendar-week or date-range reporting summaries (ongoing share utilization and `expired_usd`, epic cumulative actual-vs-bet accuracy and duration, Unassigned/override leakage by top repositories, providers and work types). |
     | `request_start` | Direct mutate | Checks combined rolling gate, active old limits and chosen provider pool guards; reserves expected spend when open or queues the calling thread for `t3code-client` push wakeup when blocked. |
     | `withdraw_start` | Direct mutate | Cancels an unused start reservation or queued wakeup. |
     | `label_thread` | Direct mutate | Declares factual managed `work_type` (warns with valid list when unknown) or active `declared_epic` on the calling thread; never overrides an operator pin and accepts only active `kind = "epic"` budgets. |
     | `send_estimate` | Direct mutate | Updates an active epic's effort bet (`estimate_usd`) and task progress (`tasks_done`, `tasks_total`); accepted only from threads attributed to that epic (steps 1–4 or migrated step 7) and recorded in `audit_event` with old and new values; never creates an epic or a notification for an unbudgeted plan (#188). On the legacy threadless `PUT /v1/owners/<owner>/estimate` route, Broam acts **only** when `<owner>` resolves via `budget_alias` with `is_direct = 1` to an active `kind = "epic"` budget (never overwriting a parent ongoing budget via an `is_direct = 0` fallback alias) AND the calling workspace has at least one active or recent (last 7 days) thread attributed to that epic (logging the workspace in `audit_event`), refusing unrelated workspaces with `403` and unbudgeted/non-epic owners cleanly without modifying any parent budget. |
-    | `close_epic` | Direct mutate / staged | Closes an epic immediately only when the epic's operator-set thread `auto_close_grant` matches the calling `(workspace, thread)`; otherwise creates a staged `change_set` proposing closure. |
+    | `close_epic` | Direct mutate / staged | Closes an epic immediately only when the epic's operator-set thread `auto_close_grant` matches the calling `(workspace, thread)` or the Kynes token in the optional `kynes_token_file` holds `close-epic=<budget.id>` for the calling thread; otherwise creates a staged `change_set` proposing closure and says why a token was refused. When a token cannot be checked it changes nothing and says to call again. The tool asks Broam once and waits 15 seconds, which is longer than the longest `kynes.timeout`, and calling it again is safe. |
     | `propose_change_set` | Staged | Stages or updates (author-only, bumping `revision`) a pending change set bundling one or more agent-allowed operations with rationale; deduplicates identical pending proposals by `fingerprint` (subscribing the calling thread for decision wakeup) and returns the validated preview. |
     | `withdraw_change_set` | Staged | Retracts the calling thread's own still-pending change set before operator action. |
 
@@ -136,8 +230,8 @@ proposed-design:
     8. **Rolling 7-day & history bootstrap:** Live rolling charges initialize from the trailing 7 days of retained `usage` intervals minus migrated `paid` USD, and `share_history` seeds each migrated budget's current share (including `bdg_unassigned`) at migration time.
 
     **`turns.db` migration (separate transaction on startup after `broam.db` opens):**
-    - Upgrades schema to add `wake_attempt`, `delivered_unused_attempts`, `woken_at`, `next_try_at` and `expected_usd` on `start`.
-    - Maps legacy owner/budget slugs across `start.owner`, `claim.budget`, `pending_send.budget`, and the owner slug inside `release.work` JSON through `broam.db`'s `budget_alias` table to permanent `bdg_<ulid>` IDs (mapping explicit `unassigned`—and only `unassigned`—to `bdg_unassigned`). When a `start.owner` has **no** `budget_alias` entry (an unbudgeted owner without a budgeted parent, such as `gizmo`), clear its declared budget (`owner = ''` while preserving `work_type`, `project`, and `for_thread`) so both the waiting start and its live reservation are attributed by work type and place (steps 5–9) rather than forced to `bdg_unassigned`; likewise, for a `release.work` entry whose owner slug has no `budget_alias`, keep its workflow/work-type attribution (clearing the unmapped owner slug) rather than mapping it to `bdg_unassigned`. (`claim.budget`, `pending_send.budget`, and `gate_state.budget` hold only 0.2 budget IDs or `unassigned`, which all resolve via `budget_alias`.)
-    - Collapses `gate_state` from 0.2's `(budget, pool)` rows into one combined-gate row per mapped `budget_id` (retaining `max(at)`, `max(number)`, and `max(published_number)` so NATS sequence numbers stay monotonic while the first 0.3 pass recomputes combined gate state; provider-guard rows initialize fresh per `pool_id`).
+    - Upgrades schema to add `wake_attempt`, `delivered_unused_attempts`, `woken_at`, `told_at` (when T3 Code took the message), `next_try_at`, `expected_usd`, `is_reserved` and `release` on `start`, and `usd`, `slice` and `release` on `claim`, in place of their percentages of single pools.
+    - Maps legacy owner/budget slugs across `start.owner`, `claim.budget`, `pending_send.budget`, and the owner slug inside `release.work` JSON through `broam.db`'s `budget_alias` table to permanent `bdg_<ulid>` IDs (mapping explicit `unassigned`—and only `unassigned`—to `bdg_unassigned`). When a `start.owner` has **no** `budget_alias` entry (an unbudgeted owner without a budgeted parent, such as `gizmo`), clear its declared budget (`owner = ''` while preserving `work_type`, `project`, and `for_thread`) so both the waiting start and its live reservation are attributed by work type and place (steps 5–9) rather than forced to `bdg_unassigned`; likewise, for a `release.work` entry whose owner slug has no `budget_alias`, keep its workflow/work-type attribution (clearing the unmapped owner slug) rather than mapping it to `bdg_unassigned`. (`claim.budget`, `pending_send.budget`, and `gate_state.budget` hold 0.2 budget IDs or `unassigned`. One of a budget that a person had removed can have no `budget_alias`: such a `gate_state` row is left out, and such a claim or pending send counts in `bdg_unassigned`.)
+    - Collapses `gate_state` from 0.2's `(budget, pool)` rows into one combined-gate row per mapped `budget_id` (retaining `max(at)`, `max(number)`, and `max(published_number)` so NATS sequence numbers stay monotonic while the first 0.3 pass recomputes combined gate state; provider-guard rows initialize fresh per `pool_id`). The table keeps its key `(budget, pool)`: a combined gate has an empty `pool`, and a provider guard an empty `budget`.
     - Maps 0.2 start statuses: thread-bound `waiting` starts convert to `queued`, threadless HTTP `waiting` starts stay `waiting`, and `admitted` stays `admitted`.
-    - Converts live per-pool reservations (`reserved` JSON percentages) into combined USD `expected_usd` using each pool's current learned `work_per_percent` (or drops expired reservations). Preserves active holds, waits and `run_span` rows intact.
+    - Converts live per-pool reservations (`reserved` JSON percentages) into combined USD `expected_usd` using each pool's current learned `work_per_percent` (or drops expired reservations). Preserves active holds, waits and `run_span` rows intact. Ready releases that are open end, because each was a percentage of one pool, and the next pass releases anew.

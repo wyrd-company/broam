@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { parse as parseJsonc, type ParseError } from "jsonc-parser";
 import { parse as parseToml, TomlError } from "smol-toml";
 
-import type { CodingAgent } from "../interface/http-api.generated.ts";
+import type { CodingAgent } from "../interface/v0-2/http-api.generated.ts";
 
 export interface RunningT3Server {
   readonly baseDir: string;

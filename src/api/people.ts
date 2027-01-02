@@ -7,10 +7,14 @@ import { boundsOf, budgetFor, inOrder, UNASSIGNED } from "../budgets/division.ts
 import { isUsedUp, NEARLY } from "../budgets/payments.ts";
 import { tenth } from "../budgets/tenths.ts";
 import type { Changes } from "../changes/changes.ts";
+import { expiryOf } from "../allowances/overrides.ts";
+import { followLabels } from "../budgets/from-owners.ts";
+import { attributions } from "../labels/attribution.ts";
+import { OVERRIDE_CEILING } from "../time-reservations/ceiling.ts";
 import { blockersOf, roomOnOf } from "../decisions/blockers.ts";
 import { budgetName, drawnOn, gateOf, type NarrowedHolder } from "../decisions/decisions.ts";
 import type { Going, PoolNow, Standing, Standings } from "../decisions/standing.ts";
-import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, PoolRef, ReadyAdded, ReadyOrdered, ReadyItemId, Override, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
+import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, PoolRef, ReadyAdded, ReadyOrdered, ReadyItemId, Override, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/v0-2/http-api.generated.ts";
 import { effectiveCover, purposeBy, sourceKey, sourceOf, type Covers, type History, type Labels } from "../labels/labels.ts";
 import type { Announcement } from "../pools/expected-resets.ts";
 import { dueResets } from "../pools/held-resets.ts";
@@ -407,7 +411,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
   function grantOverride({ "change-id": changeId, thread: { workspace, thread }, "provider-instance": instance, model, amount, "held-run": expectedHeldRun }: OverrideGrantPayload, person: Person): { readonly answer: { readonly override: OverrideGranted["override"] } } {
     const joined = store.workspaces();
     if (!joined.some(({ id }) => id === workspace)) throw new Refused("not-found", "This environment has not joined Broam.");
-    const { standing, covers, corrections, now: at } = now();
+    const { standing, corrections, now: at } = now();
     const f = front();
     const workspaceInfo = f.workspaces.find(({ id }) => id === workspace);
     const provider = providerForInstance(workspaceInfo, instance);
@@ -415,7 +419,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
       const held = f.held.find(({ after }) => after.workspace === workspace && after.thread === thread);
       const heldWorkspaces = new Set(joined.filter((one) => one.held).map(({ id }) => id));
       const decision = blockersOf(
-        { standing: { ...standing, narrowedHolders: f.narrowedHolders ?? [] }, covers, now: at, held: heldWorkspaces, place: (ws, id) => store.thread(ws, id), said: (ws, id, part) => store.saidOf(ws, id, part), corrections },
+        { standing: { ...standing, narrowedHolders: f.narrowedHolders ?? [] }, now: at, held: heldWorkspaces, place: (ws, id) => store.thread(ws, id), by: attributions(store), corrections },
         { workspace, thread, provider, model, start: { isAutomation: isHeldAutomation(held) } },
       );
       const isHeldActive = held !== undefined && (decision.reasons.length > 0 || decision.overrides.length > 0);
@@ -424,7 +428,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
       }
     }
     const drawnPools = provider === null ? [] : drawnOn(standing, provider, model, corrections).filter(({ kind, resetsAt }) => kind !== "other" && resetsAt !== null);
-    if (drawnPools.some(({ used }) => used !== null && used >= 100)) throw new Refused("provider-limit", "The provider's own limit is reached, and no override passes that.");
+    if (drawnPools.some(({ used }) => used !== null && used >= OVERRIDE_CEILING)) throw new Refused("provider-limit", "The provider's own limit is reached, and no override passes that.");
     const weekly = drawnPools.filter(({ kind }) => kind === "weekly");
     if (weekly.length === 0) throw new Refused("no-weekly-pool", "This model draws on no weekly pool, so there is nothing to override.");
     const stored = store.addOverride({
@@ -436,6 +440,10 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
       amount,
       at,
       by: person,
+      usd: amount === "no-limit" || standing.combined.capacity === null ? null : (amount / 100) * standing.combined.capacity,
+      expiresAt: expiryOf(amount, at),
+      // The routes of 0.2 know no time reservations, so nobody can have confirmed one there.
+      confirmsReservations: false,
       pools: weekly.map(({ limit, beganAt, resetsAt }) => ({ provider: limit.provider, account: limit.account, window: limit.window, periodStart: beganAt!, until: resetsAt! })),
     });
     const known = store.thread(workspace, thread);
@@ -473,9 +481,9 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
     if (info === undefined) throw new Refused("not-found", "This provider is not available in this environment.");
     if (info.models.length > 0 && !info.models.some(({ slug }) => slug === model)) throw new Refused("not-found", "This model is not available on that provider.");
 
-    const { standing, covers, corrections, now: at } = now();
+    const { standing, corrections, now: at } = now();
     const heldWorkspaces = new Set(joined.filter((one) => one.held).map(({ id }) => id));
-    const room = roomOnOf({ standing, covers, now: at, held: heldWorkspaces, place: (ws, id) => store.thread(ws, id), said: (ws, id, part) => store.saidOf(ws, id, part), corrections }, { workspace, thread, provider: info.provider, model }, NEARLY);
+    const room = roomOnOf({ standing, now: at, held: heldWorkspaces, place: (ws, id) => store.thread(ws, id), by: attributions(store), corrections }, { workspace, thread, provider: info.provider, model }, NEARLY);
     if (room === null) throw new Refused("no-room", "Something blocks the thread on the other provider too, by now.");
 
     const fromPool = standing.pools.get(held.after.reasons[0]?.pool ?? "");
@@ -513,10 +521,10 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
     const provider = providerForInstance(workspaceInfo, instance);
     if (provider === null) throw new Refused("not-found", "Broam does not know this provider.");
 
-    const { standing, covers, corrections, now: at } = now();
+    const { standing, corrections, now: at } = now();
     const heldWorkspaces = new Set(joined.filter((one) => one.held).map(({ id }) => id));
     const decision = blockersOf(
-      { standing, covers, now: at, held: heldWorkspaces, place: (ws, id) => store.thread(ws, id), said: (ws, id, part) => store.saidOf(ws, id, part), corrections },
+      { standing, now: at, held: heldWorkspaces, place: (ws, id) => store.thread(ws, id), by: attributions(store), corrections },
       { workspace, thread, provider, model },
     );
     if (decision.reasons.length === 0) throw new Refused("not-held", "Nothing blocks this thread right now.");
@@ -570,6 +578,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
       throw new Refused("label-changed", "The thread's type of work changed since you saw it.");
     }
     labels.say(workspace, thread, { ...(owner === undefined ? {} : { owner }), ...(type === undefined ? {} : { "work-type": type }) }, person);
+    followLabels(store, drawn().now, { workspace, thread });
     if (isWhole) labels.movePeriod(workspace, thread, person);
     return {};
   }

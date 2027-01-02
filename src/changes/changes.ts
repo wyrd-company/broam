@@ -23,6 +23,8 @@ export interface Around {
   readonly problem: () => string | null;
   /** Does what follows from new settings, as a part of the change. */
   readonly follow: (change: string, action: string) => void;
+  /** Has the budgets of 0.3 be as the settings are, after a change or its undo, as a part of it. */
+  readonly mirror: () => void;
   /** When the first of the weeks that go on will end. */
   readonly nextReset: () => Seconds | null;
   /** When a week ended last, of any provider and account, by the latest reading that there is. */
@@ -59,7 +61,10 @@ export class Changes {
       const until = undoUntil ?? Math.min(at + UNDOABLE, undoBefore, this.#around.nextReset() ?? Infinity);
       const base = { "undo-until": replaced === null || until <= at ? null : new Date(until * 1000).toISOString().replace(".000Z", "Z"), ...answer };
       this.#store.addChange({ id, action, at, by, setsLimit, revises, answer: base, replaced, keptUntil: undoUntil ?? at + UNDOABLE });
-      if (settings !== undefined) this.#around.follow(id, action);
+      if (settings !== undefined) {
+        this.#around.follow(id, action);
+        this.#around.mirror();
+      }
       const extra = after?.(revises);
       if (extra === undefined) return base;
       const whole = { ...base, ...extra };
@@ -91,6 +96,7 @@ export class Changes {
       if (back === "changed") refuse(finish === null ? "Something newer changed the same." : "This epic was opened again since.");
       const problem = back === "taken" ? NO_ROOM : this.#around.problem();
       if (problem !== null) refuse(problem);
+      this.#around.mirror();
       // A person has said that it goes on, and no agent says otherwise after that.
       if (finish?.report != null) this.#store.changeSettings(new Map([[END(finish.epic), "kept-open"]]), id, this.#now());
       return { revises: change.revises };

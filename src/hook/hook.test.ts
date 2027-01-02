@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { suite, test } from "node:test";
 
-import type { CodingAgent } from "../interface/http-api.generated.ts";
+import type { CodingAgent } from "../interface/v0-2/http-api.generated.ts";
 import { isAnswer, printed, questionOf, type Moment } from "./hook.ts";
 
 const PROMPT = "Rewrite the checkout";

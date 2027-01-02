@@ -1,4 +1,4 @@
-import type { BudgetId, Effect, Owner, PoolId, Share, ShareLimit, ShareTarget, WorkType } from "../interface/http-api.generated.ts";
+import type { BudgetId, Effect, Owner, PoolId, Share, ShareLimit, ShareTarget, WorkType } from "../interface/v0-2/http-api.generated.ts";
 import type { Seconds } from "../pools/types.ts";
 
 /** One share of every weekly pool, and another on some of them. */

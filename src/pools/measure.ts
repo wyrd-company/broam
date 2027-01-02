@@ -66,6 +66,8 @@ export interface Learned {
   readonly stretches: readonly number[];
   /** The latest stretches, as long as each says that one percent takes less by more than a quarter. */
   readonly low: readonly Stretch[];
+  /** When the last of them all began and ended. Absent from what 0.2 wrote down. */
+  readonly latest?: Pick<Stretch, "since" | "to">;
 }
 
 /** Five points of rise: when they began and ended, and what one percent of them took. */
@@ -161,8 +163,10 @@ const readingBy = (readings: readonly Reading[], at: Seconds): Reading | undefin
 interface Rate extends Learned {
   readonly stretches: number[];
   readonly low: Stretch[];
+  latest?: NonNullable<Learned["latest"]>;
 }
-const figureOf = ({ stretches }: Pick<Learned, "stretches">): number => median(stretches.slice(-LEARNED_FROM));
+/** What one percent takes by what was learned, in US dollars. */
+export const figureOf = ({ stretches }: Pick<Learned, "stretches">): number => median(stretches.slice(-LEARNED_FROM));
 
 /** How many points of a period use from elsewhere can explain yet. */
 interface Elsewhere {
@@ -243,6 +247,7 @@ function learn(rates: Rate[], { from, end, readings }: Period, through: Seconds,
       const stretch = { since: before.at, to: interval + INTERVAL, figure: done.price / rise };
       // After a gap in the readings, one of them can cover several stretches on both sides of a promotion's end. Once that end is counted, this mixture says nothing about what follows it.
       for (let count = Math.floor(rise / STRETCH); count > 0; count--) if (take(rates, stretch, promotions, elsewhere) === "ended") break;
+      rates.at(-1)!.latest = { since: stretch.since, to: stretch.to };
     }
     before = { at: interval + INTERVAL, used };
     done = { price: 0, tokens: 0, unpricedTokens: 0 };
@@ -296,7 +301,7 @@ function divide(period: Period, work: readonly Work[], rates: readonly Rate[], l
 }
 
 /** Works out a pool from where its last settled period left off, as it stands at a time: the periods that ended since, and its state. The same record gives the same answer, however it came in. */
-export function measure(limit: Limit & { readonly length: Seconds }, limits: readonly Limit[], corrections: Corrections, recorded: Recorded, now: Seconds): { readonly ended: readonly EndedPeriod[]; readonly state: PoolState; readonly accepted?: readonly Reading[] } {
+export function measure(limit: Limit & { readonly length: Seconds }, limits: readonly Limit[], corrections: Corrections, recorded: Recorded, now: Seconds): { readonly ended: readonly EndedPeriod[]; readonly state: PoolState; readonly learned: Learned | null; readonly accepted?: readonly Reading[] } {
   const { usage, through, promotions = [], isOver = false } = recorded;
   const known = new Map<string | null, boolean>();
   const draws = ({ model }: UsageIn): boolean => known.getOrInsertComputed(model, () => drawsOn(limit, model, limits, corrections));
@@ -304,7 +309,7 @@ export function measure(limit: Limit & { readonly length: Seconds }, limits: rea
   const last = periods.at(-1);
   if (isOver && last !== undefined) periods[periods.length - 1] = { ...last, end: now };
 
-  const rates: Rate[] = recorded.learned === null ? [] : [{ since: recorded.learned.since, stretches: [...recorded.learned.stretches], low: [...recorded.learned.low] }];
+  const rates: Rate[] = recorded.learned === null ? [] : [{ since: recorded.learned.since, stretches: [...recorded.learned.stretches], low: [...recorded.learned.low], ...(recorded.learned.latest === undefined ? {} : { latest: recorded.learned.latest }) }];
   const ended: EndedPeriod[] = [];
   let latest: ReturnType<typeof divide> | undefined;
   for (const [index, period] of periods.entries()) {
@@ -325,20 +330,21 @@ export function measure(limit: Limit & { readonly length: Seconds }, limits: rea
   }
 
   const readAt = readingBy(recorded.readings, now)?.at ?? null;
-  if (last === undefined || latest === undefined || isOver) return { ended, state: { status: "unread", used: null, estimated: false, readAt, notDivided: 0, present: null } };
+  const learned = learnedOf(rates.at(-1));
+  if (last === undefined || latest === undefined || isOver) return { ended, learned, state: { status: "unread", used: null, estimated: false, readAt, notDivided: 0, present: null } };
   const { measured, ...rest } = latest;
   if (last.resetsAt === null) {
     // The provider names no reset, because nobody has used the pool since the last one.
     const unused = last.readings.at(-1);
-    if (unused !== undefined) return { ended, state: { status: "not-begun", used: unused.used, estimated: false, readAt, notDivided: 0, present: null } };
+    if (unused !== undefined) return { ended, learned, state: { status: "not-begun", used: unused.used, estimated: false, readAt, notDivided: 0, present: null } };
     // The reset has passed, no reading has named the next, and nothing was used since.
-    if (measured.charges.length === 0) return { ended, state: { status: "not-begun", ...rest, readAt, notDivided: 0, present: null } };
+    if (measured.charges.length === 0) return { ended, learned, state: { status: "not-begun", ...rest, readAt, notDivided: 0, present: null } };
   }
   const accepted = last.lastUnused === undefined ? last.readings : [last.lastUnused, ...last.readings];
-  return { ended, accepted, state: { status: "begun", ...rest, readAt, present: measured } };
+  return { ended, learned, accepted, state: { status: "begun", ...rest, readAt, present: measured } };
 }
 
-const learnedOf = (rate: Rate | undefined): Learned | null => (rate === undefined ? null : { since: rate.since, stretches: rate.stretches.slice(-LEARNED_FROM), low: [...rate.low] });
+const learnedOf = (rate: Rate | undefined): Learned | null => (rate === undefined ? null : { since: rate.since, stretches: rate.stretches.slice(-LEARNED_FROM), low: [...rate.low], ...(rate.latest === undefined ? {} : { latest: rate.latest }) });
 
 /** Finds the first measured work for a pool when deciding whether an unused week moved. */
 export function firstWorkOf(usage: readonly UsageIn[], draws: (usage: UsageIn) => boolean): FirstWork {

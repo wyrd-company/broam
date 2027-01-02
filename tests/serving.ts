@@ -6,15 +6,16 @@ import { join } from "node:path";
 
 import { DatabaseSync } from "node:sqlite";
 import { loadService } from "../src/configuration/service.ts";
-import type { Budget, BudgetsPage, Choices, Division, EnvironmentsPage, OpenBudget, PeopleActions, PlannedEpic, ProviderColumn, Refusal, Source, Estimate, JoinAnswer } from "../src/interface/http-api.generated.ts";
+import type { Budget, BudgetsPage, Choices, Division, EnvironmentsPage, OpenBudget, PeopleActions, PlannedEpic, ProviderColumn, Refusal, Source, Estimate, JoinAnswer } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { Service } from "../src/service.ts";
 import type { EventSink } from "../src/sources/nats.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
+import type { OpenRelease } from "../src/allowances/releases.ts";
 import type { LaunchLookup } from "../src/starts/types.ts";
 import { Store, type SettledPeriod } from "../src/store/store.ts";
 import { TurnStore } from "../src/store/turn-store.ts";
-import { assertDefined, assertResult } from "./definition.ts";
+import { assertDefined, assertResult } from "./definition-v0-2.ts";
 import { KiroshiStandIn } from "./stand-ins/kiroshi.ts";
 import { T3CodeStandIn, type StandInThread } from "./stand-ins/t3code.ts";
 import { XolotlStandIn } from "./stand-ins/xolotl.ts";
@@ -89,6 +90,8 @@ export class Serving {
   broam!: Service;
   token = "";
   launch: LaunchLookup = () => null;
+  /** What those launches may use, which has to be set before Broam decides anything. */
+  released: readonly OpenRelease[] = [];
   events: EventSink | undefined = undefined;
   eventRetryMs: number | undefined = undefined;
   natsUrl: string | undefined = undefined;
@@ -160,6 +163,7 @@ export class Serving {
       ...(this.catchUpMs === undefined ? {} : { catchUpMs: this.catchUpMs }),
       ...(this.togetherMs === undefined ? {} : { togetherMs: this.togetherMs }),
       launch: (id) => this.launch(id),
+      released: () => this.released,
       ...(this.events === undefined ? {} : { events: this.events }),
       ...(this.eventRetryMs === undefined ? {} : { eventRetryMs: this.eventRetryMs }),
     });
@@ -190,6 +194,30 @@ export class Serving {
     setOldLimit(store, this.clock.now, type, share, pool);
     store.close();
     await this.broam.look();
+  }
+
+  /** US dollars that one percent of a week takes, where nothing that was used says it. */
+  learnsAs = 10;
+  /** The same by provider, for a test that wants it known before the first budget is made. */
+  learnsBy: Readonly<Record<string, number>> = {};
+  /** Whether no budget lends, for a test of what fits into a share. Half of what others leave would be lent at once. */
+  keepsShares = false;
+  /** Has Broam know already what one percent of each week that it has found takes, as after weeks of use. Until it does, no budget closes. */
+  async learn(usd = this.learnsAs, provider = "%"): Promise<void> {
+    const db = new DatabaseSync(join(this.#folder, "data", "broam.db"));
+    db.prepare("UPDATE usage_limit SET learned = ? WHERE learned IS NULL AND length > ? AND provider LIKE ?").run(JSON.stringify({ since: 0, stretches: [usd], low: [] }), DAY, provider);
+    db.close();
+    await this.broam.look();
+  }
+
+  /** The ID of a budget that 0.2 knows by its path. */
+  budgetId(path: string): string {
+    const db = new DatabaseSync(join(this.#folder, "data", "broam.db"), { readOnly: true });
+    try {
+      return db.prepare("SELECT budget_id FROM budget_alias WHERE legacy_owner = ?").get(path)!["budget_id"] as string;
+    } finally {
+      db.close();
+    }
   }
 
   /** What Broam keeps of turns. It has to be halted, because it has that file alone. */
@@ -256,6 +284,7 @@ export class Serving {
     id: string = randomUUID(),
     changed?: Record<string, unknown>,
   ): Promise<PeopleActions[Action]["result"]> {
+    if (action === "budget.add") for (const [provider, usd] of Object.entries(this.learnsBy)) await this.learn(usd, provider);
     const needsRevision = action === "shares.save" || action === "budget.add" || action === "budget.edit" || action === "budget.remove" || action === "epic.finish" || action === "lending.save" || action === "limit.end" || action === "workspace.hold" || action === "workspace.remove";
     const revision = needsRevision && !("revision" in payload) ? { revision: (await this.person("budgets", {})).division.revision } : {};
     let extra: Record<string, unknown> = {};
@@ -268,11 +297,13 @@ export class Serving {
       const view = await this.asked("thread", { thread: ref });
       extra = { "held-run": view.result?.["held-run"] ?? "missing-held-run" };
     }
-    return this.person(action, { "change-id": id, ...revision, ...extra, ...payload } as PeopleActions[Action]["payload"], changed);
+    const made = await this.person(action, { "change-id": id, ...revision, ...extra, ...payload } as PeopleActions[Action]["payload"], changed);
+    if (action === "budget.add" && this.keepsShares) for (const budget of ["unassigned", (made as PeopleActions["budget.add"]["result"]).budget]) await this.change("lending.save", { budget, lends: false });
+    return made;
   }
 
   /** Has threads work until a time, each at so many percent of Claude's week an hour. A thread's conversation has its name. */
-  async work(to: Seconds, threads: Record<string, number>): Promise<void> {
+  async work(to: Seconds, threads: Record<string, number>, { learns = true }: { readonly learns?: boolean } = {}): Promise<void> {
     for (let at = this.clock.now; at < to; at += INTERVAL) {
       for (const [thread, pace] of Object.entries(threads)) {
         const percent = (pace * INTERVAL) / 3600;
@@ -283,6 +314,7 @@ export class Serving {
     }
     this.clock.now = to;
     await this.broam.look();
+    if (learns) await this.learn();
     // Whose the conversations are is known once the threads were read.
     await until(async () => (await this.broam.look(), (await this.overview()).workspaces[0]!["without-thread"].length === 0));
   }

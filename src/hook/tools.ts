@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 
-import definition from "../../docs/specifications/agent-tools.schema.v1.json" with { type: "json" };
-import type { ToolInputs } from "../interface/agent-tools.generated.ts";
-import type { BudgetList, BudgetRef, BudgetRoom, Epic, EpicFinished, ErrorAnswer, EstimateRequest, FinishRequest, Label, ModelChoice, PoolRef, StartAnswer, StartRequest, Time } from "../interface/http-api.generated.ts";
+import definition from "../interface/v0-2/agent-tools.schema.v1.json" with { type: "json" };
+import type { ToolInputs } from "../interface/v0-2/agent-tools.generated.ts";
+import type { BudgetList, BudgetRef, BudgetRoom, Epic, EpicFinished, ErrorAnswer, EstimateRequest, FinishRequest, Label, ModelChoice, PoolRef, StartAnswer, StartRequest, Time } from "../interface/v0-2/http-api.generated.ts";
 import { validator, type JsonSchema } from "../interface/definitions.ts";
 
 /** What Broam said to a question. */

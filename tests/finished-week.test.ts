@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { suite, test } from "node:test";
 
-import type { ReadyEvent } from "../src/interface/gate-events.generated.ts";
-import type { AdmittedStart, Budget, EpicFinished, ErrorAnswer, StartAnswer, StartRequest } from "../src/interface/http-api.generated.ts";
+import type { ReadyEvent } from "../src/interface/v0-2/gate-events.generated.ts";
+import type { AdmittedStart, Budget, EpicFinished, ErrorAnswer, StartAnswer, StartRequest } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Holding } from "./holding.ts";
@@ -52,9 +52,10 @@ suite("a week in which an epic ends", () => {
     const poll = <Answer = StartAnswer>({ start: id }: StartAnswer, status = 200): Promise<Answer> => serving.automation<Answer>("GET", "/v1/starts/{start}", undefined, { start: id }, status, serving.token, "?wait=50");
 
     try {
-    // An epic with less on Claude, and nothing on Codex.
+    // An epic that shows nothing on Codex.
     await broam.shareOn(null, 30);
-    await serving.change("budget.add", { budget: { name: "Checkout", product: "storefront", owner: CHECKOUT, share: 10, exceptions: [{ pool: "claude/7d", share: 4 }, { pool: "codex/7d", share: 0 }], covers: [] } });
+    await serving.change("budget.add", { budget: { name: "Checkout", product: "storefront", owner: CHECKOUT, share: 4, exceptions: [{ pool: "codex/7d", share: 0 }], covers: [] } });
+    const epicId = serving.budgetId(CHECKOUT);
     for (const name of ["steer", "build"]) desk.open(name, "claude-code");
     desk.open("review", "codex");
     await until(async () => (await serving.person("threads", { threads: ["steer", "build", "review"].map((thread) => ({ workspace: serving.box.id, thread })) })).threads.length === 3);
@@ -81,6 +82,8 @@ suite("a week in which an epic ends", () => {
     // One thread runs on what was released, one is held, one start may begin, and two wait, one of them for the ready work.
     const run = desk.send("build", { requests: [20, 20], tool: tool.promise });
     await until(() => desk.run("build", run).hasWorked === true);
+    // What a week would leave over is open to everybody now, so only Codex's short limit holds anything.
+    await broam.fillShort("codex", true);
     await desk.over("review", desk.send("review"));
     await broam.isHeld("review");
     const admitted = await start<AdmittedStart>("task-23", { models: [CLAUDE] });
@@ -90,9 +93,10 @@ suite("a week in which an epic ends", () => {
 
     const before = await serving.overview();
     const answer = await serving.automation<EpicFinished>("POST", "/v1/owners/{product}/{epic}/finish", { "report-id": "checkout-done", thread: "steer" }, { product: "storefront", epic: "checkout-epic" });
-    assert.deepEqual([answer.returned!.share, answer.returned!.exceptions.map(({ pool, share }) => [pool.id, share]), answer["counts-in"].name, answer.running, answer.waiting], [10, [["claude/7d", 4], ["codex/7d", 0]], "Storefront", 1, 2]);
+    assert.deepEqual([answer.returned!.share, answer.returned!.exceptions.map(({ pool, share }) => [pool.id, share]), answer["counts-in"].name, answer.running, answer.waiting], [4, [["codex/7d", 0]], "Storefront", 1, 2]);
 
-    // Nothing was stopped, and what waited is decided by the product's budget.
+    // Nothing was stopped, and what waited goes on for the product once that has reset.
+    await broam.fillShort("codex", false);
     assert.deepEqual([(await goesOn).status, (await isOver).error.code], ["admitted", "launch-over"]);
     await until(() => desk.story("review").at(-1) === "completed");
     assert.equal(desk.run("build", run).status, "running");
@@ -104,8 +108,8 @@ suite("a week in which an epic ends", () => {
     assert.equal((await serving.person("thread", { thread: { workspace: serving.box.id, thread: "build" } })).release, null);
 
     // Its gates are gone for whoever follows them.
-    await until(() => ![...nats.consumerState().keys()].some((gate) => gate.startsWith(CHECKOUT)));
-    assert.equal(nats.stream.filter(({ event }) => event.type === "broam.gate.removed" && event.budget === CHECKOUT).length, 3);
+    await until(() => !nats.consumerState().has(epicId));
+    assert.equal(nats.stream.filter(({ event }) => event.type === "broam.gate.removed" && "budget" in event && event.budget === epicId).length, 1);
 
     // The run ends in the new week, and another works there overnight. That is the product's until the morning.
     await later(30 * MINUTE);
@@ -125,7 +129,8 @@ suite("a week in which an epic ends", () => {
     const sharesOf = (budget: Budget | undefined): unknown => [budget!.name, budget!.share, budget!.pools.map(({ pool, share }) => [pool, share]), budget!.estimate!.tasks];
     assert.deepEqual(sharesOf(again), sharesOf(before.division.budgets.find(({ id }) => id === CHECKOUT)));
     assert.ok(claudeOf(again).used > 1.8 && claudeOf(await storefront()).used < 0.2, "in the new week its use is its own again");
-    await until(() => nats.consumerState().get(`${CHECKOUT}\nclaude/7d`) === "open");
+    // What it used in the last seven days is its own again too, which is more than its share.
+    await until(() => nats.consumerState().get(epicId) === "closed");
     assert.deepEqual([morning.ready.map(({ name }) => name), morning.finished], [["Checkout"], []]);
     assert.deepEqual(serving.settled(), settled, "and the week that is over stays as it was");
     assert.equal((await serving.automation<ErrorAnswer>("POST", "/v1/owners/{product}/{epic}/finish", { "report-id": "checkout-done-2", thread: "steer" }, { product: "storefront", epic: "checkout-epic" }, 409)).error.code, "epic-kept-open");
@@ -137,6 +142,8 @@ suite("a week in which an epic ends", () => {
   }, (serving) => {
     nats = new NatsStandIn();
     [serving.events, serving.eventRetryMs] = [nats, 20];
+    // The weeks of the others are next to nothing beside Claude's.
+    serving.learnsAs = 0.1;
     fourDays(serving);
   }));
 });

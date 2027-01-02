@@ -81,15 +81,15 @@ export class NatsStandIn implements EventSink {
     this.closeCount++;
   }
 
-  /** Replays stream `BROAM` from sequence 1 and returns the final state each consumer sees for every live `(budget, pool)`. */
+  /** Replays stream `BROAM` from sequence 1 and returns the final state each consumer sees for every live gate, by its budget or its limit. */
   consumerState(): Map<string, GateState> {
     const state = new Map<string, GateState>();
     for (const msg of this.stream) {
       if (msg.event.type === "broam.gate.removed") {
-        state.delete(`${msg.event.budget}\n${msg.event.pool}`);
+        state.delete(msg.event.budget);
       } else if ("gate" in msg.event) {
-        const { budget, pool, state: gateState } = msg.event.gate;
-        state.set(`${budget}\n${pool}`, gateState);
+        const { gate } = msg.event;
+        state.set(gate.kind === "budget" ? gate.budget : gate.pool, gate.state);
       }
     }
     return state;

@@ -1,7 +1,7 @@
 import { NEARLY } from "../budgets/payments.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { WEEKS_BEFORE } from "../budgets/waiting.ts";
-import type { AskOffer, KnownProvider, Need, OverrideOffer, WorkType } from "../interface/http-api.generated.ts";
+import type { AskOffer, KnownProvider, Need, OverrideOffer, WorkType } from "../interface/v0-2/http-api.generated.ts";
 import { ordinaryOf, type BudgetOf } from "../pools/forecast.ts";
 import type { Charge } from "../pools/measure.ts";
 import type { Pool, WhoseOf } from "../pools/pools.ts";

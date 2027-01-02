@@ -7,132 +7,255 @@ product: broam
 
 # Tools for coding agents
 
-In a workspace that has joined, Claude Code, Codex and Antigravity can ask Broam themselves: what their budget has left, and whether work that they want to hand to another thread may begin. The agent that runs an epic can say what it needs, and that it is finished. `broam-hook setup` adds the tools to T3 Code, and T3 Code gives them to every thread. An agent finds out what they do by itself, so you do not have to tell it.
+In a workspace that has joined, Claude Code, Codex and Antigravity can ask Broam themselves: what their budget has left, how each provider stands, and whether work that they want to hand to another thread may begin. They can put changes of budgets before you, and the agent that runs an epic can say what it needs and that it is done. `broam-hook setup` adds the tools to T3 Code, and T3 Code gives them to every thread. An agent finds out what they do by itself, so you do not have to tell it.
 
 **See them or take them away.** In T3 Code, open **Settings → Tools**. The server is called `broam`. **Remove** takes it away until `setup` runs again. To keep the tools away, ask an agent to switch that server off in T3 Code. It stays off, also when `setup` runs again, until you press **Turn on** beside it. Budgets hold threads with or without the tools.
 
 **When a thread gets them.** A new thread has them from its first turn. An open thread of Claude Code or Codex gets them at its next turn, and an open thread of Antigravity does not.
 
-**What you are asked.** A thread with full access uses them without asking. In a supervised thread, Claude Code and Antigravity ask you before each call, as for any tool, and Codex before `finish_epic`.
+**What you are asked.** A thread with full access uses them without asking. In a supervised thread, Claude Code and Antigravity ask you before each call, as for any tool, and Codex before `close_epic`.
 
-No tool changes a share or a limit, but the end of an epic gives its share back to its project, and you can [undo that](projects-and-epics.md). None shows the workspace's token. When Broam does not answer, each tool says so and tells the agent to go on.
+No tool changes a share or a limit by itself. What an agent proposes waits until you apply it, and an epic closes only when you let its thread do that, or apply the closure. None shows the workspace's token. When Broam does not answer, each tool says so and tells the agent to go on.
 
 Each description below is what an agent reads, so "you" is the agent there.
 
 ## show_budget
 
-Shows what this thread's budget has left of each provider's week for a new start, whether it is open, and when it opens again if it is not. With `epic`, says whether that epic is finished and what its budget has left. With `all`, shows every budget.
+Shows what this thread counts for and whether its next turn may begin, how each provider stands, every budget and epic with what it has left, the work types there are, the time reservations of the next 24 hours, and the change sets that wait for an operator. Read it before you choose a model, before you hand out work, and before you propose a change. It gives the ID of each budget, which the other tools take.
 
-| Input | Type | Default | Required | Description |
-| --- | --- | --- | --- | --- |
-| `epic` | string | — | No | An epic to ask about in place of this thread's budget, with its project, such as `storefront/checkout-epic`. |
-| `all` | boolean | `false` | No | Show every budget. |
+It takes nothing.
 
 With `{}` it can answer:
 
 ```text
-This thread counts for Checkout (storefront/checkout-epic), as orchestration.
-Claude: closed. Checkout has used its 40% of Claude's week and 2.2% borrowed. Opens Wed 10 Mar 09:00 UTC.
-Codex: open, 9% of the week left for a new start. It has used 28% of its 40%. Resets Thu 11 Mar 07:00 UTC.
-Checkout is not finished: 17 of 24 tasks are.
+This thread counts for Checkout (bdg_01KE3V8Q4N7X2M5R9T0C6B1DFG), because it is in its thread group. Its next turn may begin.
+
+Combined capacity: $10,000 in 7 days, 10% of it kept back. $4,460 used, and $1,340 can be borrowed.
+
+Providers, the first to favour:
+- Antigravity · Gemini: high surplus. 10% used, and 86% of its week is over. $1,971 of it counts against no budget until Wed 10 Mar 12:00 UTC.
+- Claude: surplus. 69% used, and 88% of its week is over. Resets Wed 10 Mar 09:00 UTC.
+- Codex: on pace. 62% used, and 60% of its week is over. Resets Fri 12 Mar 07:12 UTC.
+
+Budgets, with what they used in 7 days:
+- Checkout (bdg_01KE3V8Q4N7X2M5R9T0C6B1DFG), epic, 40%: $2,140 of $4,000, open. $5,300 of its bet of $8,000, 17 of 24 tasks, about 9 days to go, on track. https://github.com/example/storefront/issues/187. Done when: People pay on one page, and the old checkout is gone.
+- Maintenance (bdg_01KE3TZ6C8B4H1J9K2M7N5P3QR), ongoing, 20%: $1,200 of $2,000, open. Types of work: accessibility, dependency-updates. 15% from Mon 15 Mar 00:00 UTC.
+  - Docs environment (bdg_01KE3V0A2B4C6D8E0F1G3H5J7K), at most 50% of it: $640 of $1,000, open.
+- Ana's own work (bdg_01KE3TZ9W5X6Y7Z8A9B0C1D2E3), ongoing, 10%: $120 of $1,000, open.
+- Unassigned (bdg_unassigned), 20%: $1,000 of $2,000, open.
+
+Work types: dependency-updates (Maintenance), feature-work.
+Time reservations: Ana's own work keeps 60% of Claude's 5-hour limit from Tue 9 Mar 21:00 to 23:00 UTC.
+Waiting for an operator: cs_01KE7R2M4P6Q8S0T1V3W5X7Y9Z, from thread-8b71: The search rewrite is planned in issue 214, with nine tasks. Its first thread counts in Unassigned.
+```
+
+## list_threads
+
+Lists the threads of every workspace that shares this Broam, with what each one counts for and what it used. Use it to find threads that count for the wrong budget, and name them in `propose_change_set` with `thread.reattribute`. Every condition that you give has to hold. The thread that used something last comes first.
+
+| Input | Type | Default | Required | Description |
+| --- | --- | --- | --- | --- |
+| `workspace` | string | — | No | The threads of one workspace, by its ID. |
+| `budget_id` | string | — | No | The threads that count in one budget or sub-slice. `bdg_unassigned` is for those without a budget. |
+| `held` | boolean | — | No | Only those that wait for their budget or their provider, or only the others. |
+| `thread_group` | string | — | No | The threads of one thread group, by its ID. |
+| `project` | string | — | No | The threads of one T3 Code project, by its ID or its name. |
+| `repo` | string | — | No | The threads of one repository, such as `example/storefront`. |
+| `from` | string | — | No | The threads that used something from this time on, in UTC. What each used then counts from it too. Without it, the last seven days count. |
+| `to` | string | — | No | The end of that time. Without it, now. |
+| `limit` | integer | `50` | No | How many to list at most. |
+| `after` | string | — | No | Where to go on, as the last answer named it. Send the same conditions again. |
+
+With `{"budget_id":"bdg_unassigned","limit":2}` it can answer:
+
+```text
+2 threads, the last used first. More with after WyIyMDI3LTAzLTA5Il0.
+
+- thread-51aa in 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11 (build-box): Rank by stock. No group / Storefront, example/storefront. codex gpt-6.2-sol. Counts for Unassigned, because nothing says more. $42.
+- thread-77c0 in 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11 (build-box): Tidy the release notes. No group / Docs site, example/docs. claudeAgent claude-opus-5-6. Counts for Unassigned, because an operator set it. $7.
+```
+
+## show_report
+
+Shows what each budget used in the weeks of some days, how the bets of epics held, and what was used without a budget or by overrides, by repository, provider and type of work. Use it to size an epic's bet or a share before you propose one. Weeks are from Monday to Monday in UTC.
+
+| Input | Type | Default | Required | Description |
+| --- | --- | --- | --- | --- |
+| `from` | string | — | No | The first day, such as `2027-03-01`. Without it, the Monday of the fifth week before this one. |
+| `to` | string | — | No | The day after the last one. Without it, tomorrow. |
+
+With `{"from":"2027-03-01","to":"2027-03-08"}` it can answer:
+
+```text
+Mon 1 Mar to Mon 8 Mar. Capacity was $9,800.
+
+Ongoing budgets:
+- Maintenance, 25%: $2,000 of $2,450 used, $150 lent, $300 expired.
+- Unassigned, 15%: $1,720 of $1,470 used, $150 of it borrowed and $100 by overrides.
+
+Epics, over all of their weeks:
+- Checkout: $5,300 of its bet of $8,000, on track, about 9 days to go. 22 days so far, 17 of them with work.
+- Invoices, closed Tue 2 Mar: $4,120 for a bet of $3,900, over by $220. 29 days, 21 of them with work.
+
+Without a budget: $1,720. By repository: example/docs $1,120, example/storefront $600. By provider: Claude $1,720. By type of work: none $1,720.
+By overrides: $100. By repository: example/storefront $100.
 ```
 
 ## request_start
 
-Asks whether work that you want to hand to another thread may begin. Ask before each call of T3 Code's `delegate_task`, also for a review. Subagents inside your own session count for this thread and need no start. The answer comes at once. It names the provider and the model to use, or says why the work has to wait and until about when.
+Asks whether work that you want to hand to another thread may begin. Ask before each call of T3 Code's `delegate_task`, also for a review. Subagents inside your own session count for this thread and need no start. Choose the model yourself, by what `show_budget` says of each provider. The answer comes at once. It names the model to use, or says why the work has to wait. Then end your turn: Broam sends this thread a message when the work may begin.
 
 | Input | Type | Default | Required | Description |
 | --- | --- | --- | --- | --- |
 | `request_id` | string | — | Yes | Your ID for this piece of work, the same each time you ask for it. Pass it to `delegate_task` as `clientRequestId` too. |
-| `work_type` | string | — | Yes | The kind of work: `building`, `review`, `orchestration`, `dependency-updates`, or another in lower case with hyphens. |
-| `models` | array of object | — | Yes | Every model that may do the work, the one you like best first, as T3 Code names them. Name several providers when you can, so that the work can go to one that has room. They are fixed for this `request_id`. Broam may move the thread between them later, so for a review leave out the provider that did the work. |
+| `work_type` | string | — | Yes | The type of work, as `show_budget` lists them. Another one is taken for none. |
+| `models` | array of object | — | Yes | The model that is to do the work, or several in your order, as T3 Code names them. Broam takes the first whose provider has room, and changes nothing about your order. They are fixed for this `request_id`. For a review leave out the provider that did the work. |
 | `models[].provider_instance` | string | — | Yes | The provider instance in T3 Code, such as `codex` or `claudeAgent`. |
 | `models[].model` | string | — | Yes | The model, such as `gpt-6.2-sol`. |
-| `owner` | string | — | No | The project or epic that the work is for, such as `storefront` or `storefront/checkout-epic`. Leave it out for what this thread works for. When that is nothing, the work counts in the budget for its kind of work, or in none. `unassigned` is for none, whatever its kind. |
+| `epic` | string | — | No | The ID of the epic that the work is for. Leave it out for what this thread counts for. |
+| `wake` | boolean | `true` | No | Whether Broam wakes this thread when the work has to wait. With `false`, nothing wakes it, and you ask again yourself. |
 
-With `{"request_id":"checkout-epic-task-12-attempt-1","work_type":"building","models":[{"provider_instance":"codex","model":"gpt-6.2-sol"},{"provider_instance":"claudeAgent","model":"claude-opus-5-6"}]}` it can answer:
-
-```text
-Begin now: call delegate_task with clientRequestId checkout-epic-task-12-attempt-1, provider instance claudeAgent and model claude-opus-5-6. Room is kept for it for ten minutes. If you do not begin it, call withdraw_start with start-5c1f.
-```
-
-## wait_for_start
-
-Waits for a start that `request_start` said has to wait, for two minutes at most, and says so as soon as it may begin. A start keeps its place for ten minutes after you last asked for it. For a wait of hours, do other work or end your turn, and ask again then: a start that has lost its place goes to the end of the line.
-
-| Input | Type | Default | Required | Description |
-| --- | --- | --- | --- | --- |
-| `start` | string | — | Yes | The start, as the last answer named it. |
-| `last_answer` | string | — | Yes | The time that the last answer named as `last_answer`, from `request_start` or from this tool. |
-
-With `{"start":"start-7ab2","last_answer":"2027-03-05T21:10:00Z"}` it can answer:
+With `{"request_id":"checkout-task-12-attempt-1","work_type":"feature-work","models":[{"provider_instance":"antigravity","model":"gemini-3.8-flash"},{"provider_instance":"codex","model":"gpt-6.2-sol"}]}` it can answer:
 
 ```text
-Begin now: call delegate_task with clientRequestId checkout-epic-task-13-attempt-1, provider instance claudeAgent and model claude-opus-5-6. Room is kept for it for ten minutes. If you do not begin it, call withdraw_start with start-7ab2.
+Begin now: call delegate_task with clientRequestId checkout-task-12-attempt-1, provider instance antigravity and model gemini-3.8-flash. Room is kept for it for ten minutes. If you do not begin it, call withdraw_start with start-77a0.
 ```
 
 ## withdraw_start
 
-Gives up a start that you asked for and will not use, so that other work can have its room or its place. Work that has begun is not stopped by it.
+Gives up a start that you asked for and will not use, so that other work can have its room or its place and this thread is not woken for it. Work that has begun is not stopped by it.
 
 | Input | Type | Default | Required | Description |
 | --- | --- | --- | --- | --- |
 | `start` | string | — | Yes | The start's ID, from the answer of `request_start`. |
 
-With `{"start":"start-5c1f"}` it can answer:
+With `{"start":"start-77a0"}` it can answer:
 
 ```text
-Withdrawn. Nothing is kept for it any more.
+Withdrawn. Nothing is kept for it any more, and this thread is not woken for it.
 ```
 
 ## label_thread
 
-Says which project or epic this thread works for, and which kind of work it does. Say it once, when `show_budget` names another one, or none although the work is for one. A project or epic comes before a budget for the kind of work. Threads that this one starts count for the same. Give at least one of the two.
+Says which epic this thread works for, or which type of work it does. Say it once, when `show_budget` names another budget, or none although the work is for an epic. Threads that this one starts follow it. It counts for everything that the thread has used. What an operator has set for a thread stays, and an ongoing budget is reached by the type of work or by an operator. Give at least one of the two.
 
 | Input | Type | Default | Required | Description |
 | --- | --- | --- | --- | --- |
-| `owner` | string | — | No | The project or epic, such as `storefront` or `storefront/checkout-epic`, or `unassigned` for none. |
-| `work_type` | string | — | No | The kind of work: `building`, `review`, `orchestration`, `dependency-updates`, or another in lower case with hyphens. |
+| `declared_epic` | string | — | No | The ID of an active epic, as `show_budget` gives it. |
+| `work_type` | string | — | No | The type of work, as `show_budget` lists them. It is no step of a task, such as building or review. |
 
-With `{"owner":"storefront/checkout-epic","work_type":"orchestration"}` it can answer:
+With `{"declared_epic":"bdg_01KE3V8Q4N7X2M5R9T0C6B1DFG"}` it can answer:
 
 ```text
-This thread counts for storefront/checkout-epic, as orchestration: from now on, and for all that it used this week where nothing had said it before.
+This thread counts for Checkout (bdg_01KE3V8Q4N7X2M5R9T0C6B1DFG), because it declares it.
 ```
 
 ## send_estimate
 
-Sends the work that a whole epic is expected to take, so that people can give it a budget and see whether that is enough. Send it when the epic is planned, and send all of it again with the finished parts as tasks finish. It sets no budget, and it does not finish the epic.
+Sets the bet of the epic that this thread counts for, which is what all of its work is expected to take, and how many of its tasks are done. People see from it when the epic will be done and whether it goes past the bet. It holds nothing and closes nothing. Send it again as tasks finish, or when the plan changes. It makes no epic: propose one with `propose_change_set`.
 
 | Input | Type | Default | Required | Description |
 | --- | --- | --- | --- | --- |
-| `epic` | string | — | Yes | The epic, with its project, such as `storefront/checkout-epic`. |
-| `name` | string | — | No | What people call it. |
-| `tasks` | integer | — | No | How many tasks it has. |
-| `finished_tasks` | integer | `0` | No | How many of them are finished. |
-| `work` | array of object | — | Yes | What each provider that could do the epic would take for the whole of it, by kind of work. The lines of two providers are never added up. |
-| `work[].provider` | `claude`, `codex`, `antigravity` | — | Yes | — |
-| `work[].model` | string | — | No | The model that would do it. Needed for `antigravity`, whose limits are each for a family of models. |
-| `work[].work_type` | string | — | Yes | The kind of work: `building`, `review`, `orchestration`, `dependency-updates`, or another in lower case with hyphens. |
-| `work[].usd` | number | — | Yes | The work, as its tokens at the provider's list prices, in US dollars. It compares work and is not what a subscription costs. |
-| `work[].finished_usd` | number | `0` | No | The part of `usd` that was estimated for the tasks that are finished, not what they used. |
+| `budget_id` | string | — | Yes | The epic's ID, as `show_budget` gives it. |
+| `estimate_usd` | number | — | Yes | The whole epic from its beginning to its end, as its tokens at the providers' list prices, in US dollars. `show_report` has what earlier epics took. |
+| `tasks_total` | integer | — | No | How many tasks it has. Without it, that stays as it is. |
+| `tasks_done` | integer | — | No | How many of them are done. Without it, that stays as it is. |
 
-With `{"epic":"storefront/checkout-epic","name":"Checkout","tasks":24,"finished_tasks":17,"work":[{"provider":"claude","work_type":"building","usd":300,"finished_usd":210},{"provider":"antigravity","model":"gemini-3.8-flash","work_type":"review","usd":40,"finished_usd":25}]}` it can answer:
+With `{"budget_id":"bdg_01KE3V8Q4N7X2M5R9T0C6B1DFG","estimate_usd":8000,"tasks_total":24,"tasks_done":17}` it can answer:
 
 ```text
-Kept. The Budgets page compares it with the epic's budget. Send all of it again as tasks finish.
+Kept. Checkout has used $5,300 of its bet of $8,000, and 17 of 24 tasks are done. About 9 days to go, on track.
 ```
 
-## finish_epic
+## close_epic
 
-Says that the epic this thread runs is finished. Say it once, when all of the epic's work is done and nothing is left to start. A thread that another one of the epic started does not say it, and a finished task is not a finished epic. The epic's share goes back to its project at once, and a person can put it back. Nothing is stopped, and this thread goes on.
+Closes the epic that this thread runs, or proposes that to an operator. Call it once, when all of the epic's work is done and nothing is left to start. A finished task is not a finished epic. It closes at once when an operator has let this thread close it, or gave it a Kynes token that holds `close-epic=<budget_id>`. Otherwise it stays open until an operator decides, and Broam then sends this thread a message. Its share goes back to Unassigned. Nothing is stopped, and this thread goes on. Calling it again is safe.
 
 | Input | Type | Default | Required | Description |
 | --- | --- | --- | --- | --- |
-| `epic` | string | — | Yes | The epic that this thread runs, with its project, such as `storefront/checkout-epic`. |
+| `budget_id` | string | — | Yes | The epic's ID, as `show_budget` gives it. |
+| `rationale` | string | — | Yes | Why it is done, for an operator to read: what was delivered, and what is left for later. |
+| `kynes_token_file` | string | — | No | The absolute path of a file that holds the Kynes token and nothing else, readable by you alone. Never write the token itself here or anywhere else in a tool call. |
 
-With `{"epic":"storefront/checkout-epic"}` it can answer:
+With `{"budget_id":"bdg_01KE3V8Q4N7X2M5R9T0C6B1DFG","rationale":"All 24 tasks are merged and released."}` it can answer:
 
 ```text
-Checkout is finished. Its share of 40%, and 20% on Codex, is back in Storefront, and people see that on the Budgets page. 2 other threads of Checkout are still running and 1 waits. They and this thread go on, and count for Storefront now.
+Checkout is closed. Its share of 40% is back in Unassigned. This thread goes on, and counts as what show_budget says from now on.
+```
+
+## propose_change_set
+
+Puts changes before an operator, who applies them as they are, applies them with edits, or dismisses them: a new epic or budget, another share, a type of work, a time reservation, or what threads count for. Put everything that belongs together into one. Nothing changes until then, and nothing waits for it. Broam sends this thread a message with the decision, so end your turn and do not ask again. The answer shows what the changes would do. Call `show_budget` first: the same may wait already.
+
+| Input | Type | Default | Required | Description |
+| --- | --- | --- | --- | --- |
+| `rationale` | string | — | Yes | Why, for an operator who has not followed your work. Say what the shares and amounts are based on. |
+| `operations` | array of object | — | Yes | The changes, in the order in which they are applied. `op` says which members count. `budget.create`: `kind`, `name`, `share`, and for an epic `outcomes`, `github_url`, `estimate_usd`, `tasks_total` and a thread group. `budget.update`: `budget` and what changes. `budget.close`: `budget`. `share.schedule`: `budget`, `share`, `effective_at`. `sub_slice.upsert`: `budget`, `name`, `share` and `rules` with places. `sub_slice.delete`: `sub_slice`. `work_type.upsert`: `name`, `description`, and `work_type` to change one. `thread.reattribute`: `threads` and `budget`. `reservation.upsert`: `budget`, `name`, `providers`, `reserved_pct`, `kind`, `tz`, `duration_min`, and `days` with `start_local` or `start_at`. `reservation.delete`: `reservation`. |
+| `operations[].op` | `budget.create`, `budget.update`, `budget.close`, `share.schedule`, `sub_slice.upsert`, `sub_slice.delete`, `work_type.upsert`, `thread.reattribute`, `reservation.upsert`, `reservation.delete` | — | Yes | What to do. An operator does everything else. |
+| `operations[].ref` | string | — | No | With `budget.create`, a word by which later operations name the new budget, as `new:<ref>`. |
+| `operations[].budget` | string or null | — | No | The budget, by its ID or as `new:<ref>`. For a sub-slice, the one that it is in. With `thread.reattribute`, `null` takes away what was set for the threads. |
+| `operations[].kind` | `ongoing`, `epic`, `recurring`, `once` | — | No | `ongoing` or `epic` for a budget, `recurring` or `once` for a time reservation. |
+| `operations[].name` | string | — | No | What people call it. A type of work is in lower case with hyphens. |
+| `operations[].description` | string | — | No | What it is for. |
+| `operations[].share` | number or null | — | No | Percent of combined capacity, and for a sub-slice percent of its budget. It comes out of Unassigned. With `share.schedule`, `null` cancels what is scheduled for `effective_at`. |
+| `operations[].effective_at` | string or null | — | No | When the share changes, in UTC. `null` for when it is applied. |
+| `operations[].grandfather_spent` | boolean | `false` | No | With a cut, whether what was used before counts by the earlier share, so that the budget does not close at once. |
+| `operations[].outcomes` | string | — | No | What will be so when the epic is done. |
+| `operations[].github_url` | string or null | — | No | The epic's issue or project on GitHub. |
+| `operations[].estimate_usd` | number | — | No | The epic's bet: all of its work at list prices, in US dollars. |
+| `operations[].tasks_total` | integer | — | No | With `budget.create`, how many tasks the epic has. |
+| `operations[].thread_group` | string or null | — | No | The ID of the thread group whose threads count in the budget. |
+| `operations[].thread_group_mode` | `existing`, `create` | `"existing"` | No | With `budget.create`, `create` has T3 Code make a thread group for it in `workspace`. |
+| `operations[].workspace` | string | — | No | With `create`, the ID of the workspace in which the group is made. |
+| `operations[].lends` | boolean | `true` | No | With `budget.create`, whether others can borrow what it does not use. |
+| `operations[].never_borrows` | boolean | `false` | No | With `budget.create`, whether it stops at its share while others would lend. |
+| `operations[].rules` | object | — | No | Which threads count in it, all of them as they are to be. Leave out what there is none of. A sub-slice takes `repos`, `projects` and `workspaces` alone. |
+| `operations[].rules.work_types` | array of string | — | No | Types of work. |
+| `operations[].rules.thread_groups` | array of string | — | No | More thread groups, by ID. |
+| `operations[].rules.repos` | array of string | — | No | Repositories, such as `example/storefront`. |
+| `operations[].rules.projects` | array of object | — | No | T3 Code projects. |
+| `operations[].rules.projects[].workspace` | string | — | Yes | — |
+| `operations[].rules.projects[].project` | string | — | Yes | — |
+| `operations[].rules.workspaces` | array of string | — | No | Workspaces, by ID. |
+| `operations[].rules.operator` | string | — | No | The handle of a person whose own work it is for. |
+| `operations[].sub_slice` | string | — | No | The sub-slice to change or to take away. |
+| `operations[].priority` | integer | `0` | No | Which of two sub-slices comes first when both fit. The lowest does. |
+| `operations[].work_type` | string | — | No | The type of work to change, by the name that it has now. |
+| `operations[].threads` | array of object | — | No | The threads, as `list_threads` gives them. |
+| `operations[].threads[].workspace` | string | — | Yes | Its workspace, as `list_threads` gives it. |
+| `operations[].threads[].thread` | string | — | Yes | Its ID. |
+| `operations[].reservation` | string | — | No | The time reservation to change or to take away. |
+| `operations[].providers` | array of `claude`, `codex`, `antigravity`, `*` | — | No | The providers whose limits shorter than a day it covers, or `*` alone for all. |
+| `operations[].reserved_pct` | number | — | No | How much of each of those limits it keeps. |
+| `operations[].tz` | string | — | No | The time zone, such as `America/Los_Angeles`. |
+| `operations[].days` | array of integer | — | No | With `recurring`, the days from 0 for Sunday to 6 for Saturday. |
+| `operations[].start_local` | string | — | No | With `recurring`, when it begins in `tz`, such as `13:00`. |
+| `operations[].start_at` | string | — | No | With `once`, when it begins, in UTC. |
+| `operations[].duration_min` | integer | — | No | How many minutes it lasts. |
+| `operations[].release_idle_min` | integer | — | No | After how many minutes without work of its budget it ends by itself. |
+| `operations[].enabled` | boolean | `true` | No | With `reservation.upsert`, whether it is in effect. |
+| `change_set_id` | string | — | No | A change set of this thread that still waits, to put these operations and this rationale in the place of its own. |
+
+With `{"rationale":"The search rewrite is planned in issue 214, with nine tasks. Its first thread counts in Unassigned.","operations":[{"op":"budget.create","ref":"search","kind":"epic","name":"Search","share":10,"outcomes":"Product search answers within 200 ms, and ranks by stock","github_url":"https://github.com/example/storefront/issues/214","thread_group_mode":"create","workspace":"3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11","estimate_usd":1800,"tasks_total":9},{"op":"thread.reattribute","threads":[{"workspace":"3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11","thread":"thread-51aa"}],"budget":"new:search"}]}` it can answer:
+
+```text
+Proposed as cs_01KE7R2M4P6Q8S0T1V3W5X7Y9Z. Nothing has changed yet. Broam sends this thread a message when an operator has decided, so end your turn.
+It would do this:
+- Search: new epic with 10%, out of Unassigned, which goes from 20% to 10%. About 13 days at that share.
+- 1 thread with $42 moves from Unassigned to Search.
+To change it, call this again with change_set_id. To take it back, call withdraw_change_set.
+```
+
+## withdraw_change_set
+
+Takes back a change set that this thread proposed and no operator has decided yet. Do so when it is no longer right, and when you would only change it, call `propose_change_set` with its ID instead.
+
+| Input | Type | Default | Required | Description |
+| --- | --- | --- | --- | --- |
+| `change_set_id` | string | — | Yes | The change set's ID, from the answer of `propose_change_set` or from `show_budget`. |
+
+With `{"change_set_id":"cs_01KE7R2M4P6Q8S0T1V3W5X7Y9Z"}` it can answer:
+
+```text
+Taken back. No operator sees it any more.
 ```

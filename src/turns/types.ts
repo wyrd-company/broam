@@ -1,4 +1,4 @@
-import type { Blocker, BudgetId, CodingAgent, KnownProvider, PoolId, Reopening } from "../interface/http-api.generated.ts";
+import type { Blocker, BudgetId, CodingAgent, KnownProvider, PoolId, Reopening } from "../interface/v0-2/http-api.generated.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { Thread } from "../store/store.ts";
 
@@ -148,10 +148,7 @@ export interface PendingSend {
   readonly thread: string;
   readonly messageId: string;
   readonly at: Seconds;
-  /** Budget or owner, resolved against the current division. */
   readonly budget: BudgetId;
-  /** Weekly pools this dispatched turn draws on. */
-  readonly pools: readonly PoolId[];
 }
 
 /**
@@ -194,14 +191,16 @@ export interface Claim {
   /** When Broam observed a reservation's own run begin (Broam's own clock), or `null` while unbegun. */
   readonly beganAt?: Seconds | null;
   readonly endedAt: Seconds | null;
-  /** The budget (or owner, resolved against the current division) that borrows or reserved. */
+  /** The budget that borrows or reserved. */
   readonly budget: BudgetId;
-  /** With an owner, the type of its work, which says the budget when the owner has none. */
-  readonly "work-type"?: string;
-  /** Percent of each pool on which it reserves room or goes on a loan. */
-  readonly parts: Readonly<Record<PoolId, number>>;
-  /** The ready release that each of some pools is reserved against, in the place of the budget's share. */
-  readonly releases?: Readonly<Record<PoolId, string>>;
+  /** The sub-slice of that budget. */
+  readonly slice?: BudgetId | null;
+  /** What it is expected to use of combined capacity, in US dollars, or `null` where nobody knew. */
+  readonly usd: number | null;
+  /** The ready release that is to pay for it, in the place of the budget. */
+  readonly release?: string | null;
+  /** The provider that it draws on, where that is known. */
+  readonly provider?: KnownProvider | null;
   /** True for a start's reservation, which also counts against other starts on its budget's share. */
   readonly isReservation?: boolean;
   /** Other runs of the same thread recorded in `TurnStore`, used to split interval charges by time for a reservation. */
@@ -230,8 +229,6 @@ export interface Wait extends Waits {
   readonly run: string;
   readonly began: Milliseconds;
   readonly state: "waiting" | "sent" | "left" | "passed";
-  /** True once Broam confirmed this held run was begun by a person, so automatic moves skip it while this wait lasts. */
-  readonly isPersonRun?: boolean;
   /** True when automation began this held run, so narrowed gates still apply while reviewing holds and releasing it. */
   readonly isAutomation?: boolean;
   /** Highest move number already ended locally for this wait, so stale moves never dispatch before the worker writes `ended_at`. */

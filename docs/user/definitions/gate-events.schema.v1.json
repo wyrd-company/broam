@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/wyrd-company/broam/blob/main/docs/specifications/gate-events.schema.v1.json",
   "title": "Broam gate events",
-  "description": "What Broam publishes over NATS JetStream when its configuration names a server. The subject of a message is the event's `type`, its data is the event as JSON, and its header `Nats-Msg-Id` is the event's `id`. Broam creates the stream `BROAM` for the subjects `broam.>`.\n\nAn event tells its reader to look, and is no order. It can come late, more than once and after a newer one, so read `GET /v1/gates` before you act on a gate, and begin nothing that Broam has not admitted. Doing the same twice is harmless then: a start is one start for each request ID, and a launch belongs to the first workspace that may begin it.\n\nMore types can come. Look at `type` before anything else, or subscribe only to the subjects that you handle, and ignore an event of a type that you do not know, and a member that you do not know. A change that would break a reader gets a type of its own.",
+  "description": "What Broam publishes over NATS JetStream when its configuration names a server. The subject of a message is the event's `type`, its data is the event as JSON, and its header `Nats-Msg-Id` is the event's `id`. Broam creates the stream `BROAM` for the subjects `broam.>`.\n\nAn event tells its reader to look, and is no order. It can come late, more than once and after a newer one, so read `GET /v1/gates` before you act on a gate, and begin nothing that Broam has not admitted. A coding agent needs none of this, because Broam wakes its thread itself. Doing the same twice is harmless: a start is one start for each request ID, and a launch belongs to the first workspace that may begin it.\n\nMore types can come. Look at `type` before anything else, or subscribe only to the subjects that you handle, and ignore an event of a type that you do not know, and a member that you do not know. A change that would break a reader gets a type of its own.",
   "oneOf": [
     {
       "$ref": "#/$defs/KnownEvent"
@@ -68,7 +68,7 @@
     },
     "GateEvent": {
       "type": "object",
-      "description": "The gate of one budget on one weekly pool has changed. Waiting starts are admitted and held threads go on by themselves, so nothing has to be started again because of it.",
+      "description": "The gate of one budget or sub-slice on combined capacity has changed, or the guard of one provider limit. `kind` in `gate` says which. Waiting starts are admitted and held threads go on by themselves, so nothing has to be started again because of it.",
       "required": [
         "id",
         "type",
@@ -92,8 +92,15 @@
           "$ref": "#/$defs/Time"
         },
         "gate": {
-          "description": "The gate as it was then, in the form of `GET /v1/gates`.",
-          "$ref": "#/$defs/Gate"
+          "description": "It as it was then, in the form of `GET /v1/gates`.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/BudgetGate"
+            },
+            {
+              "$ref": "#/$defs/ProviderGuard"
+            }
+          ]
         }
       },
       "examples": [
@@ -102,45 +109,69 @@
           "type": "broam.gate.closed",
           "at": "2027-03-07T09:12:40Z",
           "gate": {
-            "budget": "storefront/checkout-epic",
-            "pool": "claude/7d",
+            "kind": "budget",
+            "budget": "bdg_01KE3V8Q4N7X2M5R9T0C6B1DFG",
+            "parent": null,
             "state": "closed",
             "reasons": [
               {
                 "kind": "budget",
-                "text": "Checkout has used its 40% of Claude's week and 2.2% borrowed",
-                "pool": "claude/7d"
+                "text": "Checkout has used its 40% rolling share",
+                "pool": null,
+                "reservation": null
               }
             ],
             "reopens": {
-              "at": "2027-03-10T09:00:00Z",
-              "about": false
+              "at": "2027-03-08T02:00:00Z",
+              "about": true
             }
           }
         },
         {
           "id": "event-1077",
           "type": "broam.gate.opened",
-          "at": "2027-03-10T09:00:20Z",
+          "at": "2027-03-08T01:40:20Z",
           "gate": {
-            "budget": "storefront/checkout-epic",
-            "pool": "claude/7d",
+            "kind": "budget",
+            "budget": "bdg_01KE3V8Q4N7X2M5R9T0C6B1DFG",
+            "parent": null,
             "state": "open",
             "reasons": [],
             "reopens": null
+          }
+        },
+        {
+          "id": "event-1079",
+          "type": "broam.gate.closed",
+          "at": "2027-03-08T10:05:20Z",
+          "gate": {
+            "kind": "provider",
+            "pool": "codex/7d",
+            "state": "closed",
+            "reasons": [
+              {
+                "kind": "reserve",
+                "text": "Codex is down to its reserve, 10%",
+                "pool": "codex/7d",
+                "reservation": null
+              }
+            ],
+            "reopens": {
+              "at": "2027-03-12T07:12:00Z",
+              "about": false
+            }
           }
         }
       ]
     },
     "GateRemovedEvent": {
       "type": "object",
-      "description": "The budget for this gate has been removed, by itself or because its epic is finished, so the gate no longer exists on this weekly pool. The work that it stood for meets the gate of the budget that it counts in now. If the removal is undone, Broam announces the gate's present state anew.",
+      "description": "A budget was closed, merged or deleted, or a sub-slice was deleted, so its gate is gone. Its threads meet the gate of the budget that they count in now. When it is reopened, Broam announces its present gate anew.",
       "required": [
         "id",
         "type",
         "at",
-        "budget",
-        "pool"
+        "budget"
       ],
       "properties": {
         "id": {
@@ -150,16 +181,12 @@
           "const": "broam.gate.removed"
         },
         "at": {
-          "description": "When the budget was removed.",
+          "description": "When that was.",
           "$ref": "#/$defs/Time"
         },
         "budget": {
-          "description": "The budget whose gate ended.",
+          "description": "The budget or sub-slice whose gate is gone.",
           "$ref": "#/$defs/BudgetId"
-        },
-        "pool": {
-          "description": "The weekly pool whose gate ended.",
-          "$ref": "#/$defs/PoolId"
         }
       },
       "examples": [
@@ -167,20 +194,20 @@
           "id": "event-1081",
           "type": "broam.gate.removed",
           "at": "2027-03-08T11:20:00Z",
-          "budget": "storefront/checkout-epic",
-          "pool": "claude/7d"
+          "budget": "bdg_01KE3V8Q4N7X2M5R9T0C6B1DFG"
         }
       ]
     },
     "ReadyEvent": {
       "type": "object",
-      "description": "Work that a person marked as ready may begin, because a pool would otherwise reset with usage left over. The workspace that has this work asks `POST /v1/starts` with the `launch-id`, the workflow when `item` is one, and every model that the work may use. It begins the work only when that is admitted. When Broam does not answer, or answers that another workspace has the launch, it begins nothing. Broam offers the work again later. One launch can be announced more than once within seconds, for each provider with something left over, each with an event ID of its own, and the `launch-id` says that it is the same work. Nothing is published when the work already has threads that are held or running, because those go on.",
+      "description": "Work that a person marked as ready may begin, because combined capacity has room left or a provider's week would otherwise reset with much of it unused. The workspace that has this work asks `POST /v1/starts` with the `launch-id`, the workflow when `item` is one, and every model that the work may use. It begins the work only when that is admitted. When Broam does not answer, or answers that another workspace has the launch, it begins nothing. Broam offers the work again later. One launch can be announced more than once within seconds, for each thing that has room, each with an event ID of its own, and the `launch-id` says that it is the same work. Nothing is published when the work already has threads that are held or running, because those go on.",
       "required": [
         "id",
         "type",
         "at",
         "launch-id",
         "owner",
+        "budget",
         "item"
       ],
       "properties": {
@@ -201,22 +228,19 @@
           "description": "What the start names as its `launch-id`, and the first time as its request ID too. It stays the same for every release of the item until a run of it has begun."
         },
         "owner": {
-          "description": "What the work was marked for: the product or epic, or what the last start of the workflow was for, with `unassigned` for none. The start need not name it.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Owner"
-            },
-            {
-              "const": "unassigned"
-            }
-          ]
+          "description": "That budget as the work's own workspace knows it: by its path when it had one in Broam 0.2, and otherwise by its ID. It is `unassigned` for none. The start need not name it.",
+          "$ref": "#/$defs/BudgetReference"
+        },
+        "budget": {
+          "description": "The budget that the work counts in.",
+          "$ref": "#/$defs/BudgetId"
         },
         "item": {
           "description": "What may begin.",
           "oneOf": [
             {
               "type": "object",
-              "description": "The next work of the product or epic in `owner`. The workspace that runs it knows it by that path.",
+              "description": "The next work of the budget. The workspace that runs it knows it by `owner` or `budget`.",
               "required": [
                 "kind"
               ],
@@ -258,6 +282,7 @@
           "at": "2027-03-07T09:12:00Z",
           "launch-id": "launch-3e9a",
           "owner": "docs-site",
+          "budget": "bdg_01KE3TZ6C8B4H1J9K2M7N5P3QR",
           "item": {
             "kind": "owner"
           }
@@ -267,7 +292,8 @@
           "type": "broam.ready.released",
           "at": "2027-03-07T09:41:00Z",
           "launch-id": "launch-41b7",
-          "owner": "storefront",
+          "owner": "unassigned",
+          "budget": "bdg_unassigned",
           "item": {
             "kind": "workflow",
             "workflow": "accessibility-pass",
@@ -416,49 +442,41 @@
       "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?Z$",
       "description": "A time in UTC, as RFC 3339 writes it."
     },
-    "Gate": {
+    "BudgetGate": {
       "type": "object",
-      "description": "Whether one budget's work may start or continue on one weekly pool.",
+      "description": "Whether the work of one budget, or of one sub-slice, may start or continue on combined capacity.",
       "if": {
         "properties": {
           "state": {
-            "const": "closed"
+            "const": "open"
           }
         }
       },
       "then": {
         "properties": {
           "reasons": {
-            "minItems": 1
+            "maxItems": 0
           },
           "reopens": {
-            "type": "object"
+            "type": "null"
           }
         }
       },
       "else": {
+        "properties": {
+          "reasons": {
+            "minItems": 1
+          }
+        },
         "if": {
           "properties": {
             "state": {
-              "const": "open"
+              "const": "narrowed"
             }
           }
         },
         "then": {
           "properties": {
-            "reasons": {
-              "maxItems": 0
-            },
-            "reopens": {
-              "type": "null"
-            }
-          }
-        },
-        "else": {
-          "properties": {
-            "reasons": {
-              "minItems": 1
-            },
             "reopens": {
               "type": "null"
             }
@@ -466,15 +484,97 @@
         }
       },
       "required": [
+        "kind",
         "budget",
+        "parent",
+        "state",
+        "reasons",
+        "reopens"
+      ],
+      "properties": {
+        "kind": {
+          "const": "budget"
+        },
+        "budget": {
+          "$ref": "#/$defs/BudgetId"
+        },
+        "parent": {
+          "description": "For a sub-slice, the budget that it is in. Its work needs the gate of that one too. `null` otherwise.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BudgetId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/GateState"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Blocker"
+          },
+          "description": "Why it is closed or narrowed. Empty when it is open."
+        },
+        "reopens": {
+          "$ref": "#/$defs/ReopeningOrNull"
+        }
+      }
+    },
+    "ProviderGuard": {
+      "type": "object",
+      "description": "Whether one limit of one provider lets ordinary work through, whichever budget it is of. It closes at the provider's own limit, at the reserve of a week, and at 95% of a limit shorter than a day. What a time reservation keeps for a budget is not in it.",
+      "if": {
+        "properties": {
+          "state": {
+            "const": "open"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reasons": {
+            "maxItems": 0
+          },
+          "reopens": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "reasons": {
+            "minItems": 1
+          }
+        },
+        "if": {
+          "properties": {
+            "state": {
+              "const": "narrowed"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "reopens": {
+              "type": "null"
+            }
+          }
+        }
+      },
+      "required": [
+        "kind",
         "pool",
         "state",
         "reasons",
         "reopens"
       ],
       "properties": {
-        "budget": {
-          "$ref": "#/$defs/BudgetId"
+        "kind": {
+          "const": "provider"
         },
         "pool": {
           "$ref": "#/$defs/PoolId"
@@ -490,23 +590,27 @@
           "description": "Why it is closed or narrowed. Empty when it is open."
         },
         "reopens": {
-          "description": "`null` when it is not closed.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Reopening"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/ReopeningOrNull"
         }
       }
     },
-    "Owner": {
+    "BudgetId": {
       "type": "string",
-      "maxLength": 201,
-      "pattern": "^(?!unassigned$)[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)?$",
-      "description": "The product or epic that work is for, as a path, such as `storefront` or `storefront/checkout-epic`. A budget for types of work counts as an owner like a product. `GET /v1/gates` lists the owners that have a budget. One without a budget is fine, and nothing has to be registered. The work of an epic then counts in its product's budget. When that has none either, the work counts in the budget that covers its work type, and otherwise in Unassigned."
+      "pattern": "^bdg_(?:unassigned|[0-7][0-9A-HJKMNP-TV-Z]{25})$",
+      "description": "The permanent ID of a budget, an epic or a sub-slice, such as `bdg_01KE3V8Q4N7X2M5R9T0C6B1DFG`. It never changes and is never used again. `bdg_unassigned` is Unassigned. The ID of a budget that was merged leads to the one that it became part of."
+    },
+    "BudgetReference": {
+      "description": "A budget, by its ID or by the path that it had in Broam 0.2, such as `storefront` or `storefront/checkout-epic`. `unassigned` is Unassigned.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BudgetId"
+        },
+        {
+          "type": "string",
+          "maxLength": 201,
+          "pattern": "^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)?$"
+        }
+      ]
     },
     "WorkspaceRef": {
       "type": "object",
@@ -544,13 +648,7 @@
     "PoolId": {
       "type": "string",
       "pattern": "^[a-z]+/\\S+$",
-      "description": "One limit of one provider, as the provider and the name of its usage window, such as `claude/7d`, `claude/7d-fable` or `antigravity/gemini-weekly`. `GET /v1/gates` and `budgets` list those there are."
-    },
-    "BudgetId": {
-      "type": "string",
-      "maxLength": 201,
-      "pattern": "^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)?$",
-      "description": "Which budget it is. It is the path of the budget's owner, or `unassigned`, and stays when the budget gets another name."
+      "description": "One limit of one provider, as the provider and the name of its usage window, such as `claude/7d`, `claude/7d-fable`, `claude/5h` or `antigravity/gemini-weekly`. `GET /v1/gates` and `GET /v1/budgets` list those there are."
     },
     "GateState": {
       "type": "string",
@@ -559,7 +657,7 @@
         "narrowed",
         "closed"
       ],
-      "description": "`closed`: no automation starts, and a thread is held at its next turn. `narrowed`: one piece of automated work at a time, and people as usual. `open`: as usual."
+      "description": "`closed`: no automation starts, and a thread is held at its next turn. `narrowed`: one piece of automated work at a time, and people as usual. `open`: as usual. A provider's guard is `narrowed` within 5 points of where it closes, and holds nothing then."
     },
     "Blocker": {
       "type": "object",
@@ -567,7 +665,8 @@
       "required": [
         "kind",
         "text",
-        "pool"
+        "pool",
+        "reservation"
       ],
       "properties": {
         "kind": {
@@ -576,9 +675,11 @@
               "enum": [
                 "provider-limit",
                 "short-pool",
+                "time-reservation",
                 "reserve",
-                "type-cap",
+                "old-limit",
                 "budget",
+                "sub-slice",
                 "narrowed"
               ]
             },
@@ -586,38 +687,46 @@
               "type": "string"
             }
           ],
-          "description": "`provider-limit`: the provider's own limit is reached. `short-pool`: a pool shorter than a day is nearly full. `reserve`: the pool is down to its reserve. `type-cap`: the work type has used what an old limit allows it, one that was set before Broam 0.2.0 and that nobody has ended. `budget`: the budget has used its share and cannot borrow. `narrowed`: other automated work has the budget's one place. More can come, and `text` says each in words."
+          "description": "What it is. More can come, and `text` says each in words.\n\n| Kind | When | What gets past it |\n|---|---|---|\n| `provider-limit` | A limit that the model draws on is used up | Nothing |\n| `short-pool` | A limit shorter than a day is at 95% | An override |\n| `time-reservation` | Another budget has reserved what is left of a limit shorter than a day | An override that confirms it |\n| `reserve` | A provider's week is down to its reserve | An override, or what the budget can have back from the reserve |\n| `old-limit` | The work type has used what a limit from Broam 0.1 allows it | An override |\n| `budget` | The budget has used its rolling share and cannot borrow, or it has none | An override, a windfall or a ready release |\n| `sub-slice` | The sub-slice has used its part of the budget | The same |\n| `narrowed` | Another automated run holds the budget's one place | The same. It never blocks a turn that a person began |"
         },
         "text": {
           "type": "string",
-          "description": "The reason in words for a person, without a full stop. For work without a budget it says so, as in \"Work without a budget has used its 10% of Codex's week\", and never names `unassigned`."
+          "description": "The reason in words for a person, without a full stop. For work without a budget it says so, as in \"Work without a budget has used its 20% rolling share\", and never names Unassigned."
         },
         "pool": {
-          "$ref": "#/$defs/PoolId"
+          "description": "The limit that it is about. `null` for `budget`, `sub-slice` and `narrowed`, which are about combined capacity.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PoolId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reservation": {
+          "description": "With `time-reservation`, which one. `null` otherwise.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReservationId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
-    "Reopening": {
-      "type": "object",
-      "description": "When nothing blocks it any more, as far as Broam knows. Work also goes on before that when a blocker clears earlier.",
-      "required": [
-        "at",
-        "about"
-      ],
-      "properties": {
-        "at": {
-          "$ref": "#/$defs/Time"
+    "ReopeningOrNull": {
+      "description": "When it opens again. `null` when it is not closed, and when that has no known time.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Reopening"
         },
-        "about": {
-          "type": "boolean",
-          "description": "Whether the time is an estimate. Whatever shows it then says \"about\"."
-        },
-        "expected": {
-          "type": "boolean",
-          "default": false,
-          "description": "Whether the time is that of a reset that a person expects. `about` is then true, and the text of the reason says that a reset is expected."
+        {
+          "type": "null"
         }
-      }
+      ]
     },
     "WorkspaceId": {
       "type": "string",
@@ -638,6 +747,33 @@
           "type": "string"
         }
       ]
+    },
+    "ReservationId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The ID of a time reservation."
+    },
+    "Reopening": {
+      "type": "object",
+      "description": "When nothing blocks it any more, as far as Broam knows. Work also goes on before that when a blocker clears earlier.",
+      "required": [
+        "at",
+        "about"
+      ],
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time"
+        },
+        "about": {
+          "type": "boolean",
+          "description": "Whether the time is an estimate, as it is for a budget, whose use of the last seven days ages little by little. Whatever shows it then says \"about\"."
+        },
+        "expected": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether the time is that of a reset that a person expects. `about` is then true, and the text of the reason says that a reset is expected."
+        }
+      }
     }
   }
 }

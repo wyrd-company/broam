@@ -68,6 +68,18 @@ suite("the configuration of the service", () => {
     "a part of a secret in a variable": [() => withFile(MINIMAL, { environment: { BROAM_XOLOTL_KEY_TIMEOUT: "5s" } }), /^BROAM_XOLOTL_KEY_TIMEOUT, xolotl\.key: is not as it has to be/u],
     "a list that is no list": [() => withFile(MINIMAL, { environment: { BROAM_XOLOTL_KEY_COMMAND: "helper key" } }), /^BROAM_XOLOTL_KEY_COMMAND: has to be a JSON array/u],
   };
+  const KEY = `ed25519/${"0".repeat(64)}`;
+  const OIDC = "oidc:\n  issuer: https://idp.example.com\n  client-id: broam\n  client-secret: {file: oidc}\n  public-url: https://broam.example.com\n";
+  Object.assign(mistakes, {
+    "a sign-in that anybody passes": [`${MINIMAL}${OIDC}`, /oidc\.access: is missing\. Who may use Broam's web interface/u],
+    "two rules for who may sign in": [`${MINIMAL}${OIDC}  access: {allowed-subjects: [ana], provider-restricted: true}\n`, /oidc\.access: is not as it has to be\. Who may use Broam's web interface/u],
+    "a list of nobody": [`${MINIMAL}${OIDC}  access: {allowed-subjects: []}\n`, /oidc\.access: is not as it has to be/u],
+    "a web interface over plain HTTP": [`${MINIMAL}${OIDC.replace("https://broam", "http://broam")}  access: {provider-restricted: true}\n`, /oidc\.public-url: is not as it has to be/u],
+    "Kynes without the key of an operator": [`${MINIMAL}kynes:\n  service-url: https://kynes.example.com\n`, /kynes\.pinned-keys: is missing\. The operators who may/u],
+    "Kynes without its address": [`${MINIMAL}kynes:\n  pinned-keys: {alice: ${KEY}}\n`, /config\.yml, kynes: is not as it has to be\. .*`service-url` has to be there unless `revocation` is `skip`\.$/u],
+    "a key that is none": [`${MINIMAL}kynes:\n  service-url: https://kynes.example.com\n  pinned-keys: {alice: ed25519/abc}\n`, /kynes\.pinned-keys\.alice: is not as it has to be/u],
+    "a check that may take too long": [() => withFile(`${MINIMAL}kynes:\n  service-url: https://kynes.example.com\n  pinned-keys: {alice: ${KEY}}\n`, { environment: { BROAM_KYNES_TIMEOUT: "30s" } }), /^BROAM_KYNES_TIMEOUT, kynes\.timeout: is not as it has to be/u],
+  } satisfies typeof mistakes);
   for (const [name, [from, expected]] of Object.entries(mistakes)) {
     test(`names ${name} and where it is`, () => {
       const [first, ...others] = problems(typeof from === "string" ? withFile(from) : from());
@@ -75,6 +87,25 @@ suite("the configuration of the service", () => {
       assert.deepEqual(others, []);
     });
   }
+
+  test("takes the sign-in of the web interface from its file and from variables", () => {
+    const { oidc } = loadService(withFile(`${MINIMAL}${OIDC}  access: {allowed-subjects: [ana]}\n`)).value;
+    assert.deepEqual(oidc, { issuer: "https://idp.example.com", "client-id": "broam", "client-secret": { file: join(folder, "oidc") }, "public-url": "https://broam.example.com", "session-ttl": "24h", access: { "allowed-subjects": ["ana"] } });
+    const from = (environment: Record<string, string>) => loadService(withFile(`${MINIMAL}${OIDC}  access: {allowed-subjects: [ana]}\n`, { environment })).value.oidc!.access;
+    assert.deepEqual(from({ BROAM_OIDC_ACCESS_ALLOWED_SUBJECTS: '["ben"]' }), { "allowed-subjects": ["ben"] });
+    assert.deepEqual(from({ BROAM_OIDC_ACCESS_PROVIDER_RESTRICTED: "true" }), { "provider-restricted": true });
+    assert.deepEqual(from({ BROAM_OIDC_ACCESS_REQUIRED_CLAIM_NAME: "groups", BROAM_OIDC_ACCESS_REQUIRED_CLAIM_VALUE: "broam" }), { "required-claim": { name: "groups", value: "broam" } });
+  });
+
+  test("takes the keys of Kynes's operators from the file alone, and its other settings from anywhere", () => {
+    const keys = `${MINIMAL}kynes:\n  pinned-keys: {alice: ${KEY}, bob-2: ${KEY}}\n`;
+    const { kynes } = loadService(withFile(keys, { environment: { BROAM_KYNES_SERVICE_URL: "https://kynes.example.com", BROAM_KYNES_TIMEOUT: "10s" } })).value;
+    assert.deepEqual(kynes, { "pinned-keys": { alice: KEY, "bob-2": KEY }, "service-url": "https://kynes.example.com", revocation: "required", timeout: "10s" });
+    assert.equal(loadService(withFile(keys, { environment: { BROAM_KYNES_REVOCATION: "skip" } })).value.kynes!["service-url"], undefined);
+    assert.ok(!settingsOf(SERVICE.schema, SERVICE.prefix).some(({ path }) => path.includes("pinned-keys")));
+    assert.equal(problems(withFile(keys.replace("bob-2", "Bob"))).length > 0, true);
+    assert.equal(problems(withFile(`${MINIMAL}kynes:\n  revocation: skip\n  pinned-keys: {}\n`)).length > 0, true);
+  });
 
   test("names everything that is wrong at once", () => {
     assert.equal(problems(withFile("xolotl: {}\n")).length, 3);

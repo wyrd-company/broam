@@ -1,9 +1,7 @@
 import type { ActiveOverride } from "../allowances/overrides.ts";
-import { tenth } from "../budgets/tenths.ts";
 import type { Decision } from "../decisions/decisions.ts";
-import type { Amount, Blocker, Reopening } from "../interface/http-api.generated.ts";
-import { itsOf } from "../pools/limits.ts";
-import { type Limit, type Seconds } from "../pools/types.ts";
+import type { Blocker, Reopening } from "../interface/v0-2/http-api.generated.ts";
+import type { Seconds } from "../pools/types.ts";
 
 /** Everything that blocks a turn, as one text. Each reason can hold a comma. */
 export const reasonOf = (reasons: readonly Pick<Blocker, "text">[]): string => reasons.map(({ text }) => text).join(". ");
@@ -19,7 +17,7 @@ export interface Told {
 export const toldOf = ({ reasons, reopens, atLatest }: Pick<Decision, "reasons" | "reopens" | "atLatest">, now: Seconds): Told => {
   const at = reopens?.at ?? atLatest;
   return {
-    reason: `${reasonOf(reasons)}${reopens?.about ? `. Opens ${timeOf(reopens)}` : atLatest === undefined ? "" : reasons.every(({ kind }) => kind === "narrowed") ? ". Opens as soon as that run has ended, and at the latest at the reset" : ". It has no known time, and opens at the latest at the reset"}`,
+    reason: `${reasonOf(reasons)}${reopens?.about ? `. Opens ${timeOf(reopens)}` : atLatest === undefined ? "" : reasons.every(({ kind }) => kind === "narrowed") ? ". Opens as soon as that run has ended" : ". It has no known time, and goes on by itself as soon as it can"}`,
     reopensAt: at === undefined ? now : Math.ceil(Date.parse(at) / 1000),
   };
 };
@@ -41,53 +39,17 @@ export const OVERRIDE_CARRY_ON = "This thread had to wait for its budget, and a 
 /** T3 Code sends this to nobody. It is what its own applications write there. */
 export const RESUME = "Continue where you left off.";
 
-const list = new Intl.ListFormat("en-GB", { type: "conjunction" });
-const weekOf = (limit: Limit): string => itsOf(limit, "week");
-const formatAmount = (amount: number): string => `${tenth(amount)}%`;
-
-/** Adds up what all overrides in force allow and leave on each weekly pool (`no-limit` wins on that pool). */
-export function amountsByPool(overrides: readonly ActiveOverride[]): { readonly limit: Limit; readonly amount: Amount; readonly left: number }[] {
-  const byPool = new Map<string, { readonly limit: Limit; amount: Amount; left: number }>();
-  for (const one of overrides) {
-    for (const [id, { limit, left }] of one.pools) {
-      const prev = byPool.get(id);
-      if (prev === undefined) byPool.set(id, { limit, amount: one.amount, left: one.amount === "no-limit" ? Infinity : left });
-      else if (prev.amount === "no-limit" || one.amount === "no-limit") {
-        prev.amount = "no-limit";
-        prev.left = Infinity;
-      } else {
-        prev.amount = tenth(prev.amount + one.amount);
-        prev.left += left;
-      }
-    }
-  }
-  return [...byPool.values()];
-}
-
-const phraseFor = (amount: Amount, weeks: string): string =>
-  amount === "no-limit" ? `${weeks} without a limit until the reset` : `${formatAmount(amount)} of ${weeks} in all, beyond its budget`;
-
-/** Summarizes what every override in force allows the thread to use in all, naming each pool separately when amounts differ across pools. */
-function allowanceOf(entries: readonly { readonly limit: Limit; readonly amount: Amount }[]): string {
-  const first = entries[0]!.amount;
-  if (entries.every(({ amount }) => amount === first)) return phraseFor(first, list.format(entries.map(({ limit }) => weekOf(limit))));
-  if (entries.every(({ amount }) => amount !== "no-limit")) return `${list.format(entries.map(({ limit, amount }) => `${formatAmount(amount as number)} of ${weekOf(limit)}`))} in all, beyond its budget`;
-  return list.format(entries.map(({ limit, amount }) => phraseFor(amount, weekOf(limit))));
-}
-
-/** Summarizes about how much of the finite overrides in force is left. */
-function remainingText(entries: readonly { readonly limit: Limit; readonly amount: Amount; readonly left: number }[]): string | null {
-  const finite = entries.filter(({ amount }) => amount !== "no-limit");
-  if (finite.length === 0) return null;
-  const first = tenth(finite[0]!.left);
-  if (entries.every(({ amount }) => amount === entries[0]!.amount) && finite.every(({ left }) => tenth(left) === first)) return `About ${formatAmount(first)} of that is left.`;
-  return `About ${list.format(finite.map(({ limit, left }) => `${formatAmount(left)} of ${weekOf(limit)}`))} is left.`;
-}
+/** An amount that somebody reads, such as "$12.50". */
+const dollars = (usd: number): string => `$${usd.toFixed(2).replace(/\.00$/u, "")}`;
 
 /** What the hook adds to the prompt of every turn while an override covers the thread. */
 export function overrideNote(overrides: readonly ActiveOverride[]): string {
-  const entries = amountsByPool(overrides);
-  const left = remainingText(entries);
-  const allowed = `A person lets this thread use ${allowanceOf(entries)}.`;
-  return left === null ? allowed : `${allowed} ${left} Stop at a good point if it is not enough.`;
+  // The one that holds the longest says until when, and one without a limit allows everything as long as it does.
+  const until = (all: readonly ActiveOverride[]): string => timeOf({ at: new Date(Math.max(...all.map((one) => one.until)) * 1000).toISOString(), about: false });
+  const unlimited = overrides.filter(({ amount }) => amount === "no-limit");
+  if (unlimited.length > 0) return `A person lets this thread go on without a limit until ${until(unlimited)}.`;
+  const [granted, left] = [overrides.reduce((sum, one) => sum + one.granted, 0), overrides.reduce((sum, one) => sum + one.left, 0)];
+  // Nobody knows yet what the amount comes to, so there is none to name.
+  const what = granted === Infinity ? `go on beyond its budget until ${until(overrides)}.` : `use ${dollars(granted)} in all, beyond its budget, until ${until(overrides)}. About ${dollars(left)} of that is left.`;
+  return `A person lets this thread ${what} Stop at a good point if it is not enough.`;
 }

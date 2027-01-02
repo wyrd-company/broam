@@ -1,6 +1,6 @@
 import { UNASSIGNED } from "../budgets/division.ts";
 import { roundedParts, tenth } from "../budgets/tenths.ts";
-import type { After, FinishedWeek, Report, ReportPayload, ReportRow, UsedByPool, WorkType } from "../interface/http-api.generated.ts";
+import type { After, FinishedWeek, Report, ReportPayload, ReportRow, UsedByPool, WorkType } from "../interface/v0-2/http-api.generated.ts";
 import { typeName } from "../labels/labels.ts";
 import { insideOf, kindOf, type Corrections } from "../pools/limits.ts";
 import type { Pool } from "../pools/pools.ts";

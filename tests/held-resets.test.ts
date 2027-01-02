@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { ResetEvent } from "../src/interface/gate-events.generated.ts";
+import type { ResetEvent } from "../src/interface/v0-2/gate-events.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
-import { assertGateEvent } from "./definition.ts";
+import { assertGateEvent } from "./definition-v0-2.ts";
 import { Serving } from "./serving.ts";
 import { NatsStandIn } from "./stand-ins/nats.ts";
 import { MONDAY } from "./told.ts";

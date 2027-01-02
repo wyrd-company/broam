@@ -8,7 +8,7 @@ import { after, afterEach, before, beforeEach, suite, test } from "node:test";
 
 import { ConfigurationError } from "../src/configuration/configuration.ts";
 import { loadService } from "../src/configuration/service.ts";
-import type { JoinAnswer, PeopleAnswer } from "../src/interface/http-api.generated.ts";
+import type { JoinAnswer, PeopleAnswer } from "../src/interface/v0-2/http-api.generated.ts";
 import type { Log } from "../src/log.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
 import { Service } from "../src/service.ts";
@@ -16,7 +16,7 @@ import { Store } from "../src/store/store.ts";
 import { TurnStore } from "../src/store/turn-store.ts";
 import { VERSION } from "../src/version.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
-import { assertDefined, assertResult } from "./definition.ts";
+import { assertDefined, assertResult } from "./definition-v0-2.ts";
 import { overviewOf, type Overview } from "./serving.ts";
 import { KiroshiStandIn } from "./stand-ins/kiroshi.ts";
 import { T3CodeStandIn } from "./stand-ins/t3code.ts";
