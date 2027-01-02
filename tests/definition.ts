@@ -54,7 +54,10 @@ export function checksOf(folder: string) {
     assert.ok(validate(value), `${what}: ${validate.errors?.map(({ instancePath, message, params }) => `${instancePath} ${message} ${JSON.stringify(params)}`).join("\n")}`);
   }
 
-  return { assertGateEvent, assertDefined, assertRequest, assertResult };
+  /** Fails when a value does not fit a schema, by its name. */
+  const assertFitsSchema = (name: string, value: unknown): void => assertFits({ $ref: `#/components/schemas/${name}` }, value, name);
+
+  return { assertGateEvent, assertDefined, assertRequest, assertResult, assertFitsSchema };
 }
 
-export const { assertGateEvent, assertDefined, assertRequest, assertResult } = checksOf("../docs/specifications");
+export const { assertGateEvent, assertDefined, assertRequest, assertResult, assertFitsSchema } = checksOf("../docs/specifications");
