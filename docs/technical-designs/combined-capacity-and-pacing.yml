@@ -73,7 +73,7 @@ proposed-design:
 
     **Rolling seven-day budget spend.** For every active budget `b`, `ordinary_usd(b, i)` in closed interval `i` is `attributed_usd(b, i) - paid_allowance_usd(b, i)`, where `paid_allowance_usd` permanently subtracts **every** charge paid by any allowance (`override`, `need`, `windfall`, `release`, `returning`), whether or not that allowance is still active. `spent_7d(b)` is `effective_spent_7d(b, now)` (applying any active `budget_grandfather` scaling) plus live uncounted start reservations (`active_reservations(b)`) and loan claims (`active_claims(b)`). Unpriced requests inside a provider use that provider's rolling average USD per token (or implied pool rate) and flag the total as estimated.
 
-    **Admitted start reservation exemption.** While an admitted start's reservation is live, that start's own reservation is excluded when evaluating the combined budget gate and short-window ceiling for its own run—so an admitted start is never held by its own reservation.
+    **Admitted start reservation exemption.** While an admitted start's reservation is live, that start's own reservation is excluded when evaluating the combined budget gate and short-window ceiling for its own run—so an admitted start is never held by its own reservation. Reservations made after it are excluded for that run too, so two starts that were admitted one after the other never hold each other. A start admitted on a loan needs no borrowing turn for its run, because a budget's turn ends once everything that can be borrowed is set aside. Measured spend that has filled the budget since then, or a person who takes its share away, still holds it.
 
     **Share allowance and gate state.** Budget `b` has allowance `A_b = (S_b / 100) * C_total`:
     - `open`: `C_total` is `unknown`, OR `spent_7d(b) < A_b`, OR (`spent_7d(b) >= A_b` AND `b` is eligible to borrow (`S_b > 0`, `never_borrows = false`) AND `lendable > 0` AND `b` holds or receives the borrowing turn).
@@ -102,7 +102,7 @@ proposed-design:
       ), 0)
       ```
 
-    - **Returning lenders and non-lenders at the reserve.** Whenever budget `b` lends spare capacity that another budget borrows in an interval, Broam records `lent_usd(b, i)` in `counted`. Let `returning_paid_7d(b)` be the sum of `paid.kind = "returning"` charges for `b` in `[now - 7d, now)`. If `b` later returns while a provider pool is at its reserve, `b` is admitted past the provider reserve guard up to its remaining returning allowance, paid as `paid.kind = "returning"` from the reserve (never exceeding the pool's `99%` hard stop):
+    - **Returning lenders and non-lenders at the reserve.** Whenever budget `b` lends spare capacity that another budget borrows in an interval, Broam records `lent_usd(b, i)` in `combined_interval`, beside the combined capacity that the interval had. Let `returning_paid_7d(b)` be the sum of `paid.kind = "returning"` charges for `b` in `[now - 7d, now)`. If `b` later returns while a provider pool is at its reserve, `b` is admitted past the provider reserve guard up to its remaining returning allowance, paid as `paid.kind = "returning"` from the reserve (never exceeding the pool's `99%` hard stop):
 
       ```text
       returning_allowance(b) = max(min(sum_7d(lent_usd(b)) - returning_paid_7d(b), A_b - spent_7d(b) - returning_paid_7d(b)), 0)
