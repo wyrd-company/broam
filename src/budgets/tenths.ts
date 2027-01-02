@@ -1,4 +1,4 @@
-import type { Percent } from "../interface/http-api.generated.ts";
+import type { Percent } from "../interface/v0-2/http-api.generated.ts";
 
 export const tenth = (percent: number): Percent => Math.round(percent * 10) / 10;
 

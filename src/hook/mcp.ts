@@ -6,7 +6,7 @@ import { trust } from "../configuration/authorities.ts";
 import { ConfigurationError } from "../configuration/configuration.ts";
 import { loadHook } from "../configuration/hook.ts";
 import { SecretError } from "../configuration/secrets.ts";
-import type { ErrorAnswer } from "../interface/http-api.generated.ts";
+import type { ErrorAnswer } from "../interface/v0-2/http-api.generated.ts";
 import { VERSION } from "../version.ts";
 import { read, RequestError, send, tokenOf, whyOf } from "./request.ts";
 import { call, INSTRUCTIONS, LIST, NoAnswer, type Answered, type Caller } from "./tools.ts";

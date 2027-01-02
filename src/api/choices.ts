@@ -1,4 +1,4 @@
-import type { After, Choices, PlannedEpic, Source, UsedByPool, WorkType } from "../interface/http-api.generated.ts";
+import type { After, Choices, PlannedEpic, Source, UsedByPool, WorkType } from "../interface/v0-2/http-api.generated.ts";
 import type { Standing } from "../decisions/standing.ts";
 import { sourceKey, typeName, type Covers } from "../labels/labels.ts";
 import type { Seconds } from "../pools/types.ts";

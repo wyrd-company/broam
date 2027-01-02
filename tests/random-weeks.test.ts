@@ -6,7 +6,7 @@ import { report } from "../src/api/report.ts";
 import { isSound, Refused, withEditedBudget, withFinished, withNewBudget, withoutLimit, withoutOne, withShares, type Budgeting, type There } from "../src/budgets/budgets.ts";
 import { boundsOf, budgetFor, shareOf, UNASSIGNED, type Target } from "../src/budgets/division.ts";
 import { gateOf } from "../src/decisions/decisions.ts";
-import type { Source } from "../src/interface/http-api.generated.ts";
+import type { Source } from "../src/interface/v0-2/http-api.generated.ts";
 import { sourceKey } from "../src/labels/labels.ts";
 import { measure, type Charge } from "../src/pools/measure.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, poolId, WEEK, type Limit, type Seconds, type Usage } from "../src/pools/types.ts";

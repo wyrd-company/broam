@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { AdmittedStart, GateList, StartAnswer, StartRequest, TurnAnswer, WaitingStart } from "../src/interface/http-api.generated.ts";
+import type { AdmittedStart, GateList, StartAnswer, StartRequest, TurnAnswer, WaitingStart } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Serving } from "./serving.ts";

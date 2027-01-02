@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { generateDpopKey, memoryCredentialStore, T3AuthError, T3Client, T3ConnectionError, T3DecodeError, T3HttpError, T3InterruptedError, T3NotFoundError, T3RpcError, type CredentialStore, type StoredCredentials } from "@wyrd-company/t3code-lib";
 
-import type { CodingAgent, KnownProvider } from "../interface/http-api.generated.ts";
+import type { CodingAgent, KnownProvider } from "../interface/v0-2/http-api.generated.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { LimitReading, Project, Store, Thread } from "../store/store.ts";
 import type { GoOn, LimitReached, Milliseconds, RunRead, ThreadRead, ThreadSeen } from "../turns/types.ts";

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { PeopleAnswer } from "../src/interface/http-api.generated.ts";
+import type { PeopleAnswer } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { AFTER_ASK_CARRY_ON, ASK_MESSAGE, OVERRIDE_AFTER_ASK_CARRY_ON } from "../src/turns/need.ts";

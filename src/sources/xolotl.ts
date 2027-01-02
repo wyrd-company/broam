@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 
-import type { KnownProvider } from "../interface/http-api.generated.ts";
+import type { KnownProvider } from "../interface/v0-2/http-api.generated.ts";
 import { isLimit } from "../pools/limits.ts";
 import type { Interval, Seconds } from "../pools/types.ts";
 import type { HeldReset, LimitReading, Used } from "../store/store.ts";

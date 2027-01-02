@@ -13,8 +13,8 @@ import { afterEach, beforeEach, suite, test } from "node:test";
 import type { setTimeout as sleep } from "node:timers/promises";
 
 import { serve } from "../src/hook/mcp.ts";
-import type { BudgetList, Label, StartAnswer } from "../src/interface/http-api.generated.ts";
-import { assertDefined, assertRequest } from "./definition.ts";
+import type { BudgetList, Label, StartAnswer } from "../src/interface/v0-2/http-api.generated.ts";
+import { assertDefined, assertRequest } from "./definition-v0-2.ts";
 import { until } from "./until.ts";
 
 const COMMAND = new URL("./stand-ins/hook.ts", import.meta.url).pathname;
@@ -23,7 +23,7 @@ const TOKEN = "brm_never_shown_to_an_agent";
 
 interface Example { readonly when: string; readonly arguments: Record<string, unknown>; readonly text: string; readonly error?: true }
 interface Tool { readonly title: string; readonly description: string; readonly "x-annotations": object; readonly "x-examples": readonly Example[] }
-const { $defs: tools, description } = JSON.parse(readFileSync(new URL("../docs/specifications/agent-tools.schema.v1.json", import.meta.url), "utf8")) as { readonly $defs: Readonly<Record<string, Tool>>; readonly description: string };
+const { $defs: tools, description } = JSON.parse(readFileSync(new URL("../src/interface/v0-2/agent-tools.schema.v1.json", import.meta.url), "utf8")) as { readonly $defs: Readonly<Record<string, Tool>>; readonly description: string };
 
 interface Asked { readonly method: string; readonly path: string; readonly query: string; readonly authorization: string | undefined; readonly body: any }
 interface Answer { readonly status: number; readonly body?: unknown }

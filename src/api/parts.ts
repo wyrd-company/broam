@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { Refused } from "../budgets/budgets.ts";
-import type { After, Next } from "../interface/http-api.generated.ts";
+import type { After, Next } from "../interface/v0-2/http-api.generated.ts";
 
 /** How much of one answer Broam fills, in bytes. Kiroshi passes on 256 KiB, with what the call puts around the answer. */
 export const ROOM = 200 * 1024;

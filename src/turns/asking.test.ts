@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, suite, test } from "node:test";
 
-import type { CodingAgent } from "../interface/http-api.generated.ts";
+import type { CodingAgent } from "../interface/v0-2/http-api.generated.ts";
 import { TurnStore } from "../store/turn-store.ts";
 import { Asking } from "./asking.ts";
 import type { RunRead, ThreadRead, ThreadSeen } from "./types.ts";

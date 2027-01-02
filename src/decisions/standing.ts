@@ -8,7 +8,7 @@ import { borrowedOf, canBorrow, comesBack, inProportion, lendersOf, lentOf, loan
 import { isDownToReserve, NEARLY, reserveLeft } from "../budgets/payments.ts";
 import { roundedParts, tenth } from "../budgets/tenths.ts";
 import { expectedIn, waitingOn, type Expected, type Held, type HeldFor } from "../budgets/waiting.ts";
-import type { BudgetId, Percent, PoolId, Share, WorkType } from "../interface/http-api.generated.ts";
+import type { BudgetId, Percent, PoolId, Share, WorkType } from "../interface/v0-2/http-api.generated.ts";
 import type { History, Labels, There } from "../labels/labels.ts";
 import { expectedFor, GRACE, horizonOf, live, type Announcement, type Expected as ExpectedReset } from "../pools/expected-resets.ts";
 import { elapsed, forecastOf, lasting, type Forecast } from "../pools/forecast.ts";

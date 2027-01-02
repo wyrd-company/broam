@@ -10,7 +10,7 @@ import { readSecret } from "../configuration/secrets.ts";
 import type { Configuration } from "../configuration/service.ts";
 import type { Stands as Decidable } from "../decisions/decisions.ts";
 import { nextReset, Standings, type Going } from "../decisions/standing.ts";
-import type { EpicFinished, EstimateRequest, FinishRequest, Label, LabelRequest, Owner, PeopleActions, Refusal, SignedCall } from "../interface/http-api.generated.ts";
+import type { EpicFinished, EstimateRequest, FinishRequest, Label, LabelRequest, Owner, PeopleActions, Refusal, SignedCall } from "../interface/v0-2/http-api.generated.ts";
 import { Labels, labelThere, type Covers, type Facts } from "../labels/labels.ts";
 import type { Corrections } from "../pools/limits.ts";
 import { Pools, type Measured } from "../pools/pools.ts";

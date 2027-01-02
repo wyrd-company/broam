@@ -7,7 +7,7 @@ import { MONDAY } from "../../tests/told.ts";
 import type { Release } from "../allowances/releases.ts";
 import { decide, gateOf } from "../decisions/decisions.ts";
 import { standingOf, type Standing } from "../decisions/standing.ts";
-import type { Amount } from "../interface/http-api.generated.ts";
+import type { Amount } from "../interface/v0-2/http-api.generated.ts";
 import { History } from "../labels/labels.ts";
 import type { Charge, MeasuredPeriod } from "../pools/measure.ts";
 import type { KnownAt } from "../pools/pools.ts";

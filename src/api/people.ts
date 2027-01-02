@@ -10,7 +10,7 @@ import type { Changes } from "../changes/changes.ts";
 import { blockersOf, roomOnOf } from "../decisions/blockers.ts";
 import { budgetName, drawnOn, gateOf, type NarrowedHolder } from "../decisions/decisions.ts";
 import type { Going, PoolNow, Standing, Standings } from "../decisions/standing.ts";
-import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, PoolRef, ReadyAdded, ReadyOrdered, ReadyItemId, Override, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
+import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, PoolRef, ReadyAdded, ReadyOrdered, ReadyItemId, Override, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/v0-2/http-api.generated.ts";
 import { effectiveCover, purposeBy, sourceKey, sourceOf, type Covers, type History, type Labels } from "../labels/labels.ts";
 import type { Announcement } from "../pools/expected-resets.ts";
 import { dueResets } from "../pools/held-resets.ts";

@@ -1,5 +1,5 @@
 import { tenth } from "../budgets/tenths.ts";
-import type { Percent, Time, UnreadProviders } from "../interface/http-api.generated.ts";
+import type { Percent, Time, UnreadProviders } from "../interface/v0-2/http-api.generated.ts";
 import { providerName } from "../pools/limits.ts";
 import type { UnreadProvider } from "../pools/pools.ts";
 import type { Seconds } from "../pools/types.ts";

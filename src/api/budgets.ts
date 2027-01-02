@@ -2,7 +2,7 @@ import { budgetFor, inOrder, productOf } from "../budgets/division.ts";
 import type { Estimate } from "../budgets/estimates.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { budgetName, gateOf, leftForStart, type Stands } from "../decisions/decisions.ts";
-import type { BudgetId, BudgetList, BudgetRef, BudgetRoom, Epic, Label, ThreadId } from "../interface/http-api.generated.ts";
+import type { BudgetId, BudgetList, BudgetRef, BudgetRoom, Epic, Label, ThreadId } from "../interface/v0-2/http-api.generated.ts";
 import { purposeBy } from "../labels/labels.ts";
 import { poolRefOf } from "./overrides.ts";
 import type { Seconds } from "../pools/types.ts";

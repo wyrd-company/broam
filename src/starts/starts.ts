@@ -22,7 +22,7 @@ import type {
   StartRequest,
   WaitingStart,
   WorkType,
-} from "../interface/http-api.generated.ts";
+} from "../interface/v0-2/http-api.generated.ts";
 import { ancestorsFrom, type There } from "../labels/labels.ts";
 import type { Log } from "../log.ts";
 import { providerName, type Corrections } from "../pools/limits.ts";

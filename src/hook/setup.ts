@@ -28,7 +28,7 @@ import { parseArgs, styleText } from "node:util";
 import { parse as parseYaml } from "yaml";
 
 import { trust } from "../configuration/authorities.ts";
-import type { CodingAgent, ErrorAnswer, JoinAnswer, JoinRequest } from "../interface/http-api.generated.ts";
+import type { CodingAgent, ErrorAnswer, JoinAnswer, JoinRequest } from "../interface/v0-2/http-api.generated.ts";
 import { addTools, foundIn, openToolList, removeTools, TOOLS_ENTRY, type ToolList } from "./tool-list.ts";
 import { antigravityProfileDir, broamUserPaths, candidateAddresses, discoverClientKeys, discoverInstances, discoverT3Server, expandHome, type ClientKeyGroup, type DiscoveredInstance, type KeyDiscoveryIssue, type RunningT3Server } from "./discover.ts";
 import {

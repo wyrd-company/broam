@@ -1,4 +1,4 @@
-import type { BudgetId, Label, WorkType } from "../interface/http-api.generated.ts";
+import type { BudgetId, Label, WorkType } from "../interface/v0-2/http-api.generated.ts";
 import { drawsOn, type Corrections } from "../pools/limits.ts";
 import type { Charge, MeasuredPeriod } from "../pools/measure.ts";
 import type { WhoseOf } from "../pools/pools.ts";

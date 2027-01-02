@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { AdmittedDelegation, AdmittedStart, BudgetList, ErrorAnswer, StartAnswer, StartRequest, TurnAnswer, WaitingStart } from "../src/interface/http-api.generated.ts";
+import type { AdmittedDelegation, AdmittedStart, BudgetList, ErrorAnswer, StartAnswer, StartRequest, TurnAnswer, WaitingStart } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Store } from "../src/store/store.ts";

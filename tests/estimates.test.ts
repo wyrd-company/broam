@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, suite, test } from "node:test";
 
-import type { ErrorAnswer, EstimateRequest, Estimate, PlannedEpic } from "../src/interface/http-api.generated.ts";
+import type { ErrorAnswer, EstimateRequest, Estimate, PlannedEpic } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR } from "../src/pools/types.ts";
 import { Serving } from "./serving.ts";
 import { MONDAY } from "./told.ts";

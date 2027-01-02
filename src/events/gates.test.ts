@@ -3,11 +3,11 @@ import { suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { UNASSIGNED } from "../budgets/division.ts";
-import type { ReadyEvent, ResetEvent } from "../interface/gate-events.generated.ts";
-import { isKnownEvent } from "../interface/gate-events.ts";
+import type { ReadyEvent, ResetEvent } from "../interface/v0-2/gate-events.generated.ts";
+import { isKnownEvent } from "../interface/v0-2/gate-events.ts";
 import { DAY, MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { TurnStore } from "../store/turn-store.ts";
-import { assertGateEvent } from "../../tests/definition.ts";
+import { assertGateEvent } from "../../tests/definition-v0-2.ts";
 import { NatsStandIn } from "../../tests/stand-ins/nats.ts";
 import { CLAUDE, divided, poolOf, standing } from "../../tests/standing.ts";
 import { MONDAY } from "../../tests/told.ts";

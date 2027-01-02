@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { suite, test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { StartAnswer } from "../src/interface/http-api.generated.ts";
+import type { StartAnswer } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, WEEK } from "../src/pools/types.ts";
 import { Starts } from "../src/starts/starts.ts";
 import { Database } from "../src/store/database.ts";

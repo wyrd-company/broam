@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { isKnownEvent } from "../src/interface/gate-events.ts";
-import type { AdmittedStart, GateList, StartAnswer, StartRequest, TurnAnswer } from "../src/interface/http-api.generated.ts";
+import { isKnownEvent } from "../src/interface/v0-2/gate-events.ts";
+import type { AdmittedStart, GateList, StartAnswer, StartRequest, TurnAnswer } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, intervalAt, MINUTE, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
-import { assertGateEvent } from "./definition.ts";
+import { assertGateEvent } from "./definition-v0-2.ts";
 import { Serving } from "./serving.ts";
 import { NatsStandIn } from "./stand-ins/nats.ts";
 import { MONDAY } from "./told.ts";

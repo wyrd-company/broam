@@ -1,6 +1,6 @@
 import { NOTHING_NOTED, withPaid, type Counter, type Counting, type Noted, type OpenWeek } from "../budgets/counting.ts";
 import { WEEKS_BEFORE, type PastWeek } from "../budgets/waiting.ts";
-import type { KnownProvider, PoolId } from "../interface/http-api.generated.ts";
+import type { KnownProvider, PoolId } from "../interface/v0-2/http-api.generated.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
 import type { AccountNow, AccountReadings, IntervalRead, Xolotl } from "../sources/xolotl.ts";
 import type { Account, Purpose, Store } from "../store/store.ts";

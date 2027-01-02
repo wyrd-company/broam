@@ -1,4 +1,4 @@
-import type { ErrorAnswer, KnownProvider, Owner, PoolId, StartId, WorkType } from "../interface/http-api.generated.ts";
+import type { ErrorAnswer, KnownProvider, Owner, PoolId, StartId, WorkType } from "../interface/v0-2/http-api.generated.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { Model } from "../turns/types.ts";
 

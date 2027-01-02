@@ -1,6 +1,6 @@
 import { endOf, intervalAt, MINUTE, type Seconds } from "../pools/types.ts";
 import { budgetFor, type Division } from "../budgets/division.ts";
-import type { BudgetId, PoolId } from "../interface/http-api.generated.ts";
+import type { BudgetId, PoolId } from "../interface/v0-2/http-api.generated.ts";
 import type { Claim } from "../turns/types.ts";
 
 /** After how long a claim ends whose run has not begun. */

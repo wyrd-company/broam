@@ -53,7 +53,8 @@ Broam budgets AI provider subscription usage for agent work in T3 Code. It combi
 
 - Checks: `task check`. [CONTRIBUTING.md](CONTRIBUTING.md) has the rest.
 - `docs/technical-designs/architecture.yml` is the runtime and module map. Beside it stand the designs for [combined capacity and pacing](docs/technical-designs/combined-capacity-and-pacing.yml), [unified budgets and attribution](docs/technical-designs/unified-budgets-and-attribution.yml), [short-window reservations](docs/technical-designs/short-window-reservations.yml), [standalone mobile UI](docs/technical-designs/standalone-mobile-ui.yml), [expected resets](docs/technical-designs/expected-resets.yml) and the [four pages](docs/technical-designs/four-pages.yml).
-- `packages/broam-hook` holds `@wyrd-company/broam-hook`, and `packages/kiroshi-plugin-broam` holds the Kiroshi plugin `@wyrd-company/kiroshi-plugin-broam` (`wyrd.broam`), whose actions and test stand-ins are checked against `docs/specifications/http-api.openapi.yml`.
+- `packages/broam-hook` holds `@wyrd-company/broam-hook`, and `packages/kiroshi-plugin-broam` holds the Kiroshi plugin `@wyrd-company/kiroshi-plugin-broam` (`wyrd.broam`), whose actions and test stand-ins are checked against the HTTP API that they speak.
+- `docs/specifications/` defines the interfaces of 0.3. The code that has not moved to them imports those of 0.2 from `src/interface/v0-2/`, and new code never does.
 
 ## Thar be Dragons
 

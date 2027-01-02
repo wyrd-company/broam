@@ -4,7 +4,7 @@ import { beforeEach, suite, test } from "node:test";
 import { CLAUDE, divided, limit, poolOf, standing, type Used } from "../../tests/standing.ts";
 import { MONDAY } from "../../tests/told.ts";
 import type { Stands } from "../decisions/decisions.ts";
-import type { ReadyWork } from "../interface/http-api.generated.ts";
+import type { ReadyWork } from "../interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, MINUTE, type Seconds } from "../pools/types.ts";
 import { idsOfStart, startIdOf } from "../starts/starts.ts";
 import type { StoredStart } from "../starts/types.ts";

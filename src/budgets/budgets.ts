@@ -1,4 +1,4 @@
-import type { BudgetId, Effect, NewBudget, Owner, PoolId, Refusal, Share, ShareChange, Source, WorkType } from "../interface/http-api.generated.ts";
+import type { BudgetId, Effect, NewBudget, Owner, PoolId, Refusal, Share, ShareChange, Source, WorkType } from "../interface/v0-2/http-api.generated.ts";
 import { sourceKey, sourceOf, typeName, type Covers } from "../labels/labels.ts";
 import { intervalAt, type Seconds } from "../pools/types.ts";
 import { END, type Store } from "../store/store.ts";

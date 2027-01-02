@@ -4,7 +4,7 @@ import { applyEdits, createScanner, getNodeValue, modify, parseTree, printParseE
 import { Document, isMap, isPair, isScalar, parseDocument, Scalar, YAMLMap } from "yaml";
 
 import { formatYamlParseError } from "../configuration/configuration.ts";
-import type { CodingAgent } from "../interface/http-api.generated.ts";
+import type { CodingAgent } from "../interface/v0-2/http-api.generated.ts";
 
 /** One file edit computed in memory. `content === null` means delete the file. */
 export interface FileChange {

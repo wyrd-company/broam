@@ -3,7 +3,7 @@ import { budgetFor } from "../budgets/division.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { budgetName } from "../decisions/decisions.ts";
 import type { PoolNow, Standing } from "../decisions/standing.ts";
-import type { ReadyItem as View, ReadyItemId, Release as ReleaseView } from "../interface/http-api.generated.ts";
+import type { ReadyItem as View, ReadyItemId, Release as ReleaseView } from "../interface/v0-2/http-api.generated.ts";
 import { providerName } from "../pools/limits.ts";
 import { poolId, type Seconds } from "../pools/types.ts";
 import type { Workspace } from "../store/store.ts";

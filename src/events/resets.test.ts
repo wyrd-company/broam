@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { CLAUDE, divided, limit, poolOf, standing } from "../../tests/standing.ts";
 import { MONDAY } from "../../tests/told.ts";
-import type { ResetEvent } from "../interface/gate-events.generated.ts";
+import type { ResetEvent } from "../interface/v0-2/gate-events.generated.ts";
 import { DAY, HOUR } from "../pools/types.ts";
 import type { HeldReset } from "../store/store.ts";
 import { resetEvents } from "./resets.ts";

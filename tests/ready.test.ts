@@ -3,11 +3,11 @@ import { randomUUID } from "node:crypto";
 import { suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { ReadyEvent } from "../src/interface/gate-events.generated.ts";
-import type { AdmittedStart, ErrorAnswer, ReadyItem, StartAnswer, StartRequest } from "../src/interface/http-api.generated.ts";
+import type { ReadyEvent } from "../src/interface/v0-2/gate-events.generated.ts";
+import type { AdmittedStart, ErrorAnswer, ReadyItem, StartAnswer, StartRequest } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
-import { assertGateEvent } from "./definition.ts";
+import { assertGateEvent } from "./definition-v0-2.ts";
 import { Holding } from "./holding.ts";
 import type { Serving } from "./serving.ts";
 import type { Agent, Desk } from "./stand-ins/desk.ts";

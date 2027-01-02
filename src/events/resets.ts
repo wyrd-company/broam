@@ -1,5 +1,5 @@
 import { time, timeOrNull } from "../api/words.ts";
-import type { ResetEvent } from "../interface/gate-events.generated.ts";
+import type { ResetEvent } from "../interface/v0-2/gate-events.generated.ts";
 import { dueResets } from "../pools/held-resets.ts";
 import { providerName } from "../pools/limits.ts";
 

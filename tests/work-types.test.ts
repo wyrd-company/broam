@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { suite, test } from "node:test";
 
-import type { AdmittedStart, BudgetList, Division, Label, NewBudget, OldLimit, StartAnswer, StartRequest, TurnAnswer, WaitingStart } from "../src/interface/http-api.generated.ts";
+import type { AdmittedStart, BudgetList, Division, Label, NewBudget, OldLimit, StartAnswer, StartRequest, TurnAnswer, WaitingStart } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Serving } from "./serving.ts";

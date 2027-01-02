@@ -1,6 +1,6 @@
 import { time } from "../api/words.ts";
 import type { Decision } from "../decisions/decisions.ts";
-import type { Blocker, CodingAgent, Need, NeedStated, WorkType } from "../interface/http-api.generated.ts";
+import type { Blocker, CodingAgent, Need, NeedStated, WorkType } from "../interface/v0-2/http-api.generated.ts";
 import type { Charge } from "../pools/measure.ts";
 import type { Pool } from "../pools/pools.ts";
 import type { Seconds } from "../pools/types.ts";

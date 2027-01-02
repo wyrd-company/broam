@@ -1,7 +1,7 @@
 import type { ActiveOverride } from "../allowances/overrides.ts";
 import { tenth } from "../budgets/tenths.ts";
 import type { Decision } from "../decisions/decisions.ts";
-import type { Amount, Blocker, Reopening } from "../interface/http-api.generated.ts";
+import type { Amount, Blocker, Reopening } from "../interface/v0-2/http-api.generated.ts";
 import { itsOf } from "../pools/limits.ts";
 import { type Limit, type Seconds } from "../pools/types.ts";
 

@@ -5,7 +5,7 @@ import { divisionView } from "../src/api/division.ts";
 import { isSound, Refused, withEditedBudget, withNewBudget, withoutWorkspace, type There } from "../src/budgets/budgets.ts";
 import { budgetFor, UNASSIGNED } from "../src/budgets/division.ts";
 import type { Going, GoingClaim } from "../src/decisions/standing.ts";
-import type { Source } from "../src/interface/http-api.generated.ts";
+import type { Source } from "../src/interface/v0-2/http-api.generated.ts";
 import { sourceKey, sourceOf } from "../src/labels/labels.ts";
 import { measure } from "../src/pools/measure.ts";
 import { DAY, HOUR, INTERVAL, intervalAt, intervalFrom, MINUTE, poolId, WEEK, type Seconds, type Usage } from "../src/pools/types.ts";

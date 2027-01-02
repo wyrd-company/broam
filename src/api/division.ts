@@ -4,7 +4,7 @@ import { tenth } from "../budgets/tenths.ts";
 import { remainsOf } from "../decisions/claims.ts";
 import { gateOf, openNow } from "../decisions/decisions.ts";
 import type { PoolNow, Standing } from "../decisions/standing.ts";
-import type { Budget, BudgetId, BudgetOnPool, Loan, Percent, Pool as PoolView, OldLimit, PoolId, Slice, Division as View, Window } from "../interface/http-api.generated.ts";
+import type { Budget, BudgetId, BudgetOnPool, Loan, Percent, Pool as PoolView, OldLimit, PoolId, Slice, Division as View, Window } from "../interface/v0-2/http-api.generated.ts";
 import { typeName, type Covers } from "../labels/labels.ts";
 import { elapsed, poolReaches, reaches, type Course } from "../pools/forecast.ts";
 import { drawsOn, fullNameOf, insideOf, isShortOf, kindOf, nameOf, providerName, windowNameOf, type Corrections } from "../pools/limits.ts";

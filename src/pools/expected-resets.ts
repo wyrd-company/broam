@@ -1,4 +1,4 @@
-import type { PoolId } from "../interface/http-api.generated.ts";
+import type { PoolId } from "../interface/v0-2/http-api.generated.ts";
 import { outerOf } from "./limits.ts";
 import { HOUR, poolId, type Limit, type Reading, type Seconds } from "./types.ts";
 

@@ -1,6 +1,6 @@
 import type { Decision } from "../decisions/decisions.ts";
 import type { PoolNow } from "../decisions/standing.ts";
-import type { Blocker, BudgetId, CodingAgent, KnownProvider, PoolId } from "../interface/http-api.generated.ts";
+import type { Blocker, BudgetId, CodingAgent, KnownProvider, PoolId } from "../interface/v0-2/http-api.generated.ts";
 import type { Log } from "../log.ts";
 import type { Seconds } from "../pools/types.ts";
 import { providerOf, sessionDigest } from "../sources/sessions.ts";

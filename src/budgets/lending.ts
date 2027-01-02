@@ -1,4 +1,4 @@
-import type { BudgetId, PoolId } from "../interface/http-api.generated.ts";
+import type { BudgetId, PoolId } from "../interface/v0-2/http-api.generated.ts";
 import { coursesOf, elapsed, isFirstDay, lasting, stillTakes, sumsOf, type BudgetOf, type Course, type Courses } from "../pools/forecast.ts";
 import type { MeasuredPeriod, PoolState } from "../pools/measure.ts";
 import type { Promotion, Seconds } from "../pools/types.ts";

@@ -1,6 +1,6 @@
 import { tenth } from "../budgets/tenths.ts";
 import type { Standing } from "../decisions/standing.ts";
-import type { UsedByPool } from "../interface/http-api.generated.ts";
+import type { UsedByPool } from "../interface/v0-2/http-api.generated.ts";
 import { kindOf } from "../pools/limits.ts";
 import type { KnownThread } from "../store/store.ts";
 

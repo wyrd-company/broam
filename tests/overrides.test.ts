@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { suite, test } from "node:test";
 
-import type { NewBudget, OverrideGranted, PeopleAnswer, ThreadView, TurnCheck } from "../src/interface/http-api.generated.ts";
+import type { NewBudget, OverrideGranted, PeopleAnswer, ThreadView, TurnCheck } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Holding } from "./holding.ts";

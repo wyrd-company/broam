@@ -1,6 +1,6 @@
 import { budgetFor } from "../budgets/division.ts";
 import type { Standing } from "../decisions/standing.ts";
-import type { BudgetId, HeldThread as View, KnownProvider, Label, Need } from "../interface/http-api.generated.ts";
+import type { BudgetId, HeldThread as View, KnownProvider, Label, Need } from "../interface/v0-2/http-api.generated.ts";
 import { purposeBy } from "../labels/labels.ts";
 import { providerName } from "../pools/limits.ts";
 import { poolRefOf } from "./overrides.ts";

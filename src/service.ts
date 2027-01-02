@@ -25,7 +25,7 @@ import { asTimePasses, nextPlanChange, nextReset, type Going } from "./decisions
 import { GateEvents } from "./events/gates.ts";
 import { resetEvents } from "./events/resets.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
-import type { PeopleAnswer } from "./interface/http-api.generated.ts";
+import type { PeopleAnswer } from "./interface/v0-2/http-api.generated.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
 import { ancestorsFrom, labelNow, labelThere, purposeBy, type Facts } from "./labels/labels.ts";
 import { familyNameOf, fullNameOf, kindOf, partsInVain, providerName, windowNameOf } from "./pools/limits.ts";

@@ -1,5 +1,5 @@
 import { NEARLY } from "../budgets/payments.ts";
-import type { KnownProvider, PoolId, StartId, WorkType } from "../interface/http-api.generated.ts";
+import type { KnownProvider, PoolId, StartId, WorkType } from "../interface/v0-2/http-api.generated.ts";
 import { ancestorsFrom, asIfSaid, labelNow, type Covers, type Facts } from "../labels/labels.ts";
 import type { Corrections } from "../pools/limits.ts";
 import { MINUTE, type Seconds } from "../pools/types.ts";

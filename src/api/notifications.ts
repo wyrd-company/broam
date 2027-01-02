@@ -1,6 +1,6 @@
 import { NEARLY, usableOf } from "../budgets/payments.ts";
 import type { PoolNow } from "../decisions/standing.ts";
-import type { Notification, NotificationList, OldLimit, PlannedEpic, PoolRef } from "../interface/http-api.generated.ts";
+import type { Notification, NotificationList, OldLimit, PlannedEpic, PoolRef } from "../interface/v0-2/http-api.generated.ts";
 import { DAY, type Reading, type Seconds } from "../pools/types.ts";
 import { resetView, type HeldResets } from "./budgets-page.ts";
 import { agentView, isNotAsking, joinCommand, type KnownWorkspace } from "./environments.ts";

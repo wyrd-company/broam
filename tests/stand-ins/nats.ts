@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { GateState } from "../../src/interface/http-api.generated.ts";
+import type { GateState } from "../../src/interface/v0-2/http-api.generated.ts";
 import { STREAM, type EventSink, type StreamEvent } from "../../src/sources/nats.ts";
 
 /** One message stored on the stand-in JetStream `BROAM` stream. */

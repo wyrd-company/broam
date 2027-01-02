@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { DatabaseSync } from "node:sqlite";
 import { loadService } from "../src/configuration/service.ts";
-import type { Budget, BudgetsPage, Choices, Division, EnvironmentsPage, OpenBudget, PeopleActions, PlannedEpic, ProviderColumn, Refusal, Source, Estimate, JoinAnswer } from "../src/interface/http-api.generated.ts";
+import type { Budget, BudgetsPage, Choices, Division, EnvironmentsPage, OpenBudget, PeopleActions, PlannedEpic, ProviderColumn, Refusal, Source, Estimate, JoinAnswer } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { Service } from "../src/service.ts";
 import type { EventSink } from "../src/sources/nats.ts";
@@ -14,7 +14,7 @@ import { sessionDigest } from "../src/sources/sessions.ts";
 import type { LaunchLookup } from "../src/starts/types.ts";
 import { Store, type SettledPeriod } from "../src/store/store.ts";
 import { TurnStore } from "../src/store/turn-store.ts";
-import { assertDefined, assertResult } from "./definition.ts";
+import { assertDefined, assertResult } from "./definition-v0-2.ts";
 import { KiroshiStandIn } from "./stand-ins/kiroshi.ts";
 import { T3CodeStandIn, type StandInThread } from "./stand-ins/t3code.ts";
 import { XolotlStandIn } from "./stand-ins/xolotl.ts";

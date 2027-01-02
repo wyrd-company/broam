@@ -1,6 +1,6 @@
 import { isDownToReserve } from "../budgets/payments.ts";
 import type { PoolNow } from "../decisions/standing.ts";
-import type { PoolId } from "../interface/http-api.generated.ts";
+import type { PoolId } from "../interface/v0-2/http-api.generated.ts";
 import type { HeldReset } from "../store/store.ts";
 import { live } from "./expected-resets.ts";
 import { resetNameOf } from "./limits.ts";

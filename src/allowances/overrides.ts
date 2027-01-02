@@ -1,5 +1,5 @@
 import { NEARLY, pay } from "../budgets/payments.ts";
-import type { Amount, BudgetId, OverrideId, PoolId } from "../interface/http-api.generated.ts";
+import type { Amount, BudgetId, OverrideId, PoolId } from "../interface/v0-2/http-api.generated.ts";
 import { ordinaryOf, type BudgetOf } from "../pools/forecast.ts";
 import type { Charge } from "../pools/measure.ts";
 import type { Pool, WhoseOf } from "../pools/pools.ts";

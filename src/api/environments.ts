@@ -1,4 +1,4 @@
-import type { After, CodingAgentState, EnvironmentsPage, KnownProvider, PoolRef, Workspace as View } from "../interface/http-api.generated.ts";
+import type { After, CodingAgentState, EnvironmentsPage, KnownProvider, PoolRef, Workspace as View } from "../interface/v0-2/http-api.generated.ts";
 import type { UnreadProvider } from "../pools/pools.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { ProviderInstanceInfo } from "../sources/t3code.ts";

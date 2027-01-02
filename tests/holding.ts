@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { HeldThread } from "../src/interface/http-api.generated.ts";
+import type { HeldThread } from "../src/interface/v0-2/http-api.generated.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Serving } from "./serving.ts";
 import { Desk, type Agent } from "./stand-ins/desk.ts";

@@ -4,7 +4,7 @@ import { budgetFor, epicsOf, UNASSIGNED } from "../budgets/division.ts";
 import { mayBorrow } from "../budgets/lending.ts";
 import { isDownToReserve, isUsedUp, NEARLY } from "../budgets/payments.ts";
 import { expectedOf } from "../budgets/waiting.ts";
-import type { Blocker, BudgetId, Gate, KnownProvider, PoolId, Reopening, StartId, Time, WorkType } from "../interface/http-api.generated.ts";
+import type { Blocker, BudgetId, Gate, KnownProvider, PoolId, Reopening, StartId, Time, WorkType } from "../interface/v0-2/http-api.generated.ts";
 import { elapsed } from "../pools/forecast.ts";
 import { typeName } from "../labels/labels.ts";
 import { drawsOn, fullNameOf, isShortOf, itsOf, nameOf, startsWithItsOf, windowNameOf, type Corrections } from "../pools/limits.ts";

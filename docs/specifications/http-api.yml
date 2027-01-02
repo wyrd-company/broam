@@ -15,7 +15,7 @@ description: |-
 
   The [technical design](../technical-designs/architecture.yml) says how Broam decides what it answers. What the signature covers is defined by Kiroshi, in its [guide to signed calls](https://github.com/wyrd-company/kiroshi/blob/dd23118/docs/user/signed-calls.md). [Gate events](gate-events.yml) announce what changes here.
 
-  [http-api.next.yml](http-api.next.yml) holds what Broam 0.2.0 makes of the definition, as a merge patch over it, so that the service and the pages can be built side by side. The task that builds a part moves it from there into the definition.
+  `src/interface/v0-2/` keeps the definitions of Broam 0.2 for the code that still speaks as it does. Whoever moves a part of the code to this definition has that part import `src/interface/` itself, and the last one takes the folder away.
 
   `task generate` writes the types in `src/interface/http-api.generated.ts` from the definition. In them, `PeopleActions` gives the payload and the result of each action by its name.
 format: openapi

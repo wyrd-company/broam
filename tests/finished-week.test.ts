@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { suite, test } from "node:test";
 
-import type { ReadyEvent } from "../src/interface/gate-events.generated.ts";
-import type { AdmittedStart, Budget, EpicFinished, ErrorAnswer, StartAnswer, StartRequest } from "../src/interface/http-api.generated.ts";
+import type { ReadyEvent } from "../src/interface/v0-2/gate-events.generated.ts";
+import type { AdmittedStart, Budget, EpicFinished, ErrorAnswer, StartAnswer, StartRequest } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Holding } from "./holding.ts";

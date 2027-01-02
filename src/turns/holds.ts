@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { CodingAgent } from "../interface/http-api.generated.ts";
+import type { CodingAgent } from "../interface/v0-2/http-api.generated.ts";
 import type { HoldStatus, Xolotl } from "../sources/xolotl.ts";
 import type { TurnStore } from "../store/turn-store.ts";
 import type { Hold, Milliseconds } from "./types.ts";

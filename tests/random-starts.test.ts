@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { Budgets } from "../src/budgets/budgets.ts";
 import { Counting } from "../src/budgets/counting.ts";
-import type { AdmittedDelegation, AdmittedStart, ErrorAnswer, StartAnswer, StartId, StartRequest } from "../src/interface/http-api.generated.ts";
+import type { AdmittedDelegation, AdmittedStart, ErrorAnswer, StartAnswer, StartId, StartRequest } from "../src/interface/v0-2/http-api.generated.ts";
 import { Labels } from "../src/labels/labels.ts";
 import { Pools } from "../src/pools/pools.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";

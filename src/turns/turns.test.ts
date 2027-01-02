@@ -6,7 +6,7 @@ import { UNDIVIDED } from "../budgets/division.ts";
 import { until } from "../../tests/until.ts";
 import type { ActiveOverride } from "../allowances/overrides.ts";
 import type { Decision } from "../decisions/decisions.ts";
-import type { CodingAgent, TurnAnswer, TurnRequest } from "../interface/http-api.generated.ts";
+import type { CodingAgent, TurnAnswer, TurnRequest } from "../interface/v0-2/http-api.generated.ts";
 import { WEEK } from "../pools/types.ts";
 import { sessionDigest } from "../sources/sessions.ts";
 import type { HoldStatus } from "../sources/xolotl.ts";

@@ -2,8 +2,8 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { z } from "zod";
 
-import { apiValidator, payloadValidators } from "../interface/definitions.ts";
-import type { BudgetList, Epic, EpicFinished, ErrorAnswer, EstimateRequest, FinishRequest, GateList, JoinRequest, Label, LabelRequest, Owner, PeopleActions, PeopleAnswer, SignedCall, Slug, StartRequest, ThreadId, TurnEndRequest, TurnRequest } from "../interface/http-api.generated.ts";
+import { apiValidator, payloadValidators } from "../interface/v0-2/definitions.ts";
+import type { BudgetList, Epic, EpicFinished, ErrorAnswer, EstimateRequest, FinishRequest, GateList, JoinRequest, Label, LabelRequest, Owner, PeopleActions, PeopleAnswer, SignedCall, Slug, StartRequest, ThreadId, TurnEndRequest, TurnRequest } from "../interface/v0-2/http-api.generated.ts";
 import { XolotlError } from "../sources/xolotl.ts";
 import type { Starts } from "../starts/starts.ts";
 import type { Turns } from "../turns/turns.ts";
@@ -59,7 +59,7 @@ function addressOf(context: Context): string {
   return `${first("x-forwarded-proto") ?? "http"}://${first("x-forwarded-host") ?? first("host") ?? "localhost"}`;
 }
 
-/** Broam's HTTP API, as docs/specifications/http-api.openapi.yml defines it. */
+/** Broam's HTTP API, as src/interface/v0-2/http-api.openapi.yml defines it. */
 export function api({ workspaces, kiroshi, turns, starts, actions, act: perform, gates, budgets, epic, label, estimate, finish, failed }: Parts): Hono {
   const app = new Hono();
   app.use(bodyLimit({ maxSize: 1024 * 1024, onError: (context) => failure(context, 400, "invalid-request", "The body is larger than 1 MiB.") }));

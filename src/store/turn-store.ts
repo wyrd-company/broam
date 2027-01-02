@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 
 import type { Release, Root } from "../allowances/releases.ts";
-import type { BudgetId, Gate, GateState, KnownProvider, PoolId, ReadyWork, StartId } from "../interface/http-api.generated.ts";
+import type { BudgetId, Gate, GateState, KnownProvider, PoolId, ReadyWork, StartId } from "../interface/v0-2/http-api.generated.ts";
 import { intervalAt, WEEK, type Seconds } from "../pools/types.ts";
 import type { StartStatus, StoredStart } from "../starts/types.ts";
 import { classifyRunSpan, runOriginOf, type QuestionHeldRunOf } from "../turns/origin.ts";

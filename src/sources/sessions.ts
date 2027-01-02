@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import type { CodingAgent, KnownProvider } from "../interface/http-api.generated.ts";
+import type { CodingAgent, KnownProvider } from "../interface/v0-2/http-api.generated.ts";
 
 /** What Xolotl calls the place where it found a conversation's ID. */
 const SOURCES: Record<CodingAgent, string> = { "claude-code": "claude-code", codex: "codex", antigravity: "cloud-code" };

@@ -1,25 +1,12 @@
 // OpenAPI contract validator shared by the plugin's interface tests and browser/unit test stand-ins.
-// Reads docs/specifications/http-api.openapi.yml directly so any drift between the plugin,
+// Reads src/interface/v0-2/http-api.openapi.yml directly so any drift between the plugin,
 // its test stand-ins, and Broam's HTTP API fails immediately.
-import { existsSync } from "node:fs";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 
-import { httpApi, isOpen, peopleActions, readYaml, ROOT } from "../../../scripts/specifications.mjs";
+import { isOpen, peopleActions, v0_2 } from "../../../scripts/specifications.mjs";
 
-/** A JSON merge patch, as RFC 7386 defines it. */
-function merged(target, patch) {
-  if (typeof patch !== "object" || patch === null || Array.isArray(patch)) return patch;
-  const result = typeof target === "object" && target !== null && !Array.isArray(target) ? { ...target } : {};
-  for (const [name, value] of Object.entries(patch)) {
-    if (value === null) delete result[name];
-    else result[name] = merged(result[name], value);
-  }
-  return result;
-}
-
-const next = "docs/specifications/http-api.next.yml";
-const api = existsSync(ROOT + next) ? merged(httpApi(), readYaml(next)) : httpApi();
+const api = v0_2.httpApi();
 
 function closed(schema) {
   if (Array.isArray(schema)) return schema.map(closed);
@@ -92,7 +79,7 @@ export class OpenApiContractError extends Error {
   }
 }
 
-/** Validates an outgoing `POST /v1/people` action payload against `docs/specifications/http-api.openapi.yml`. */
+/** Validates an outgoing `POST /v1/people` action payload against `src/interface/v0-2/http-api.openapi.yml`. */
 export function validatePeoplePayload(action, payload) {
   const entry = actionMap.get(action);
   if (!entry) {
@@ -103,7 +90,7 @@ export function validatePeoplePayload(action, payload) {
   }
 }
 
-/** Validates a stand-in `POST /v1/people` answer (`{ result }` or `{ refused }`) against `docs/specifications/http-api.openapi.yml`. */
+/** Validates a stand-in `POST /v1/people` answer (`{ result }` or `{ refused }`) against `src/interface/v0-2/http-api.openapi.yml`. */
 export function validatePeopleAnswer(action, body, { allowOpenRefusalCode = false } = {}) {
   const entry = actionMap.get(action);
   if (!entry) {

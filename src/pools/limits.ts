@@ -1,6 +1,6 @@
 import { tenth } from "../budgets/tenths.ts";
 import type { ServiceConfiguration } from "../interface/configuration.generated.ts";
-import type { KnownProvider, PoolId } from "../interface/http-api.generated.ts";
+import type { KnownProvider, PoolId } from "../interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, MINUTE, poolId, WEEK, type Limit } from "./types.ts";
 
 export type Corrections = NonNullable<ServiceConfiguration["pools"]>;

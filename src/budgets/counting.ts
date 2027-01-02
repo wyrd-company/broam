@@ -1,6 +1,6 @@
 import { belongsToPeriod, isOverrideActiveInInterval, overridesIn } from "../allowances/overrides.ts";
 import { releasesIn, releasesOf, type Release } from "../allowances/releases.ts";
-import type { BudgetId, OverrideId, PoolId } from "../interface/http-api.generated.ts";
+import type { BudgetId, OverrideId, PoolId } from "../interface/v0-2/http-api.generated.ts";
 import { expectedFor, GRACE, horizonOf } from "../pools/expected-resets.ts";
 import { ordinaryOf, type BudgetOf } from "../pools/forecast.ts";
 import { summed, type Charge, type MeasuredPeriod } from "../pools/measure.ts";

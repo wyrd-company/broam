@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { suite, test } from "node:test";
 
-import { payloadValidators } from "../src/interface/definitions.ts";
-import type { PeopleActions, PeopleAnswer } from "../src/interface/http-api.generated.ts";
+import { payloadValidators } from "../src/interface/v0-2/definitions.ts";
+import type { PeopleActions, PeopleAnswer } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, INTERVAL, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Holding } from "./holding.ts";

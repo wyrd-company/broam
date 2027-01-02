@@ -6,7 +6,7 @@ import type { Held } from "../budgets/waiting.ts";
 import type { TurnStartContext } from "../decisions/blockers.ts";
 import type { Decision, NarrowedHolder } from "../decisions/decisions.ts";
 import type { Going, GoingClaim } from "../decisions/standing.ts";
-import type { BudgetId, CodingAgent, KnownProvider, PoolId, TurnAnswer, TurnEndAnswer, TurnEndRequest, TurnRequest } from "../interface/http-api.generated.ts";
+import type { BudgetId, CodingAgent, KnownProvider, PoolId, TurnAnswer, TurnEndAnswer, TurnEndRequest, TurnRequest } from "../interface/v0-2/http-api.generated.ts";
 import { onChange, type Log } from "../log.ts";
 import { MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { providerOf, sessionDigest } from "../sources/sessions.ts";

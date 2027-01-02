@@ -4,7 +4,7 @@ import { suite, test } from "node:test";
 
 import { Budgets, withoutWorkspace } from "../src/budgets/budgets.ts";
 import { Changes } from "../src/changes/changes.ts";
-import type { Division, GateList, Label, NewBudget, Slice } from "../src/interface/http-api.generated.ts";
+import type { Division, GateList, Label, NewBudget, Slice } from "../src/interface/v0-2/http-api.generated.ts";
 import { Labels } from "../src/labels/labels.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";

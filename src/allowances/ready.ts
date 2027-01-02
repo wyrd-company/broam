@@ -1,7 +1,7 @@
 import { leavesUnused, NEARLY } from "../budgets/payments.ts";
 import { roomIn, type Stands } from "../decisions/decisions.ts";
-import type { ReadyEvent } from "../interface/gate-events.generated.ts";
-import type { KnownProvider, Owner, PoolId, ReadyItemId, ReadyWork } from "../interface/http-api.generated.ts";
+import type { ReadyEvent } from "../interface/v0-2/gate-events.generated.ts";
+import type { KnownProvider, Owner, PoolId, ReadyItemId, ReadyWork } from "../interface/v0-2/http-api.generated.ts";
 import { HOUR, poolId, type Seconds } from "../pools/types.ts";
 import type { Launch } from "../starts/types.ts";
 import { READY, READY_ORDER, type Store } from "../store/store.ts";

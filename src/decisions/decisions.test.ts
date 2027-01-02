@@ -5,7 +5,7 @@ import { asked, at, CLAUDE, divided, done, limit, poolOf, standing } from "../..
 import { MONDAY } from "../../tests/told.ts";
 import { UNASSIGNED, withShare } from "../budgets/division.ts";
 import type { Budgets } from "../budgets/budgets.ts";
-import type { ShareTarget } from "../interface/http-api.generated.ts";
+import type { ShareTarget } from "../interface/v0-2/http-api.generated.ts";
 import { History, sourceKey, type Labels } from "../labels/labels.ts";
 import { DAY, HOUR, type Seconds } from "../pools/types.ts";
 import { Store, type StoredOverride } from "../store/store.ts";

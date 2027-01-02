@@ -7,7 +7,7 @@ import type { Estimate } from "../budgets/estimates.ts";
 import type { Changes, Made } from "../changes/changes.ts";
 import { budgetName } from "../decisions/decisions.ts";
 import type { PoolNow, Standings } from "../decisions/standing.ts";
-import type { BudgetId, BudgetRef, BudgetRemoved, EpicFinished, ErrorAnswer, FinishedEpic, FinishRequest, KnownProvider, Owner, PoolId, ReturnedShare } from "../interface/http-api.generated.ts";
+import type { BudgetId, BudgetRef, BudgetRemoved, EpicFinished, ErrorAnswer, FinishedEpic, FinishRequest, KnownProvider, Owner, PoolId, ReturnedShare } from "../interface/v0-2/http-api.generated.ts";
 import type { Labels } from "../labels/labels.ts";
 import { WEEK, type Limit, type Seconds } from "../pools/types.ts";
 import { ESTIMATE, READY, type Finish, type Shared, type Store, type StoredFinish } from "../store/store.ts";

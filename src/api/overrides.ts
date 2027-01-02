@@ -7,7 +7,7 @@ import { WEEKS_BEFORE } from "../budgets/waiting.ts";
 import { blockersOf, otherProviderOf, type BlockersFacts } from "../decisions/blockers.ts";
 import { budgetName, drawnOn, gateMoved, type Decision } from "../decisions/decisions.ts";
 import type { PoolNow, Standing } from "../decisions/standing.ts";
-import type { AnotherProvider, AskOffer, Blocked, KnownProvider, Need, Override, OverrideOffer, PoolRef, ThreadView, TurnCheck } from "../interface/http-api.generated.ts";
+import type { AnotherProvider, AskOffer, Blocked, KnownProvider, Need, Override, OverrideOffer, PoolRef, ThreadView, TurnCheck } from "../interface/v0-2/http-api.generated.ts";
 import { ancestorsFrom, purposeBy, typeName, type Covers, type Labels } from "../labels/labels.ts";
 import { fullNameOf, itsOf, kindOf, nameOf, providerName, startsWithItsOf, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Pool } from "../pools/pools.ts";

@@ -1,6 +1,6 @@
 import { STEP } from "../budgets/lending.ts";
 import { NEARLY } from "../budgets/payments.ts";
-import type { BudgetId, PoolId } from "../interface/http-api.generated.ts";
+import type { BudgetId, PoolId } from "../interface/v0-2/http-api.generated.ts";
 import { MINUTE, type Seconds } from "../pools/types.ts";
 import type { Claim } from "../turns/types.ts";
 

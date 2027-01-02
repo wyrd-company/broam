@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, suite, test } from "node:test";
 
-import type { BudgetList, Epic, ErrorAnswer, NewBudget, StartAnswer } from "../src/interface/http-api.generated.ts";
+import type { BudgetList, Epic, ErrorAnswer, NewBudget, StartAnswer } from "../src/interface/v0-2/http-api.generated.ts";
 import { DAY, HOUR, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Serving } from "./serving.ts";

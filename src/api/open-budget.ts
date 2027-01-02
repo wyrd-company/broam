@@ -2,7 +2,7 @@ import { Refused } from "../budgets/budgets.ts";
 import { budgetFor, UNASSIGNED } from "../budgets/division.ts";
 import { budgetName } from "../decisions/decisions.ts";
 import type { Standing } from "../decisions/standing.ts";
-import type { After, BudgetId, FinishedEpic, HeldThread, OpenBudget, Override, Source, UsedByPool } from "../interface/http-api.generated.ts";
+import type { After, BudgetId, FinishedEpic, HeldThread, OpenBudget, Override, Source, UsedByPool } from "../interface/v0-2/http-api.generated.ts";
 import { effectiveCover, sourceKey, sourceOf, typeName, type Covers } from "../labels/labels.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { Project } from "../store/store.ts";
