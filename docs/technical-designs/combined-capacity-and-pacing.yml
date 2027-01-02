@@ -1,0 +1,137 @@
+$schema: https://refinery.systems/ontology/technical-design
+relationships:
+  related-to:
+    - architecture
+    - unified-budgets-and-attribution
+    - short-window-reservations
+    - expected-resets
+  assumes:
+    - percentages-follow-list-price
+    - one-account-for-each-provider
+  contextualized-by:
+    - combined-list-price-capacity
+    - rolling-seven-day-budget-window
+    - staged-change-sets-and-push-wakeups
+objective: >-
+  Combine independent provider weekly quotas into one rolling seven-day list-price capacity pool, expose live per-provider pacing signals so orchestrating agents select providers directly, enforce provider-local exhaustion guards without per-provider budget silos, and deliver event-driven start and proposal wakeups through T3 Code.
+background:
+  current-design: >-
+    Broam collects closed five-minute intervals of list-price USD work and token totals from Xolotl for Claude, Codex and Antigravity (via forward-proxy capture) alongside provider quota percentage readings and reset timestamps, and learns `work_per_percent` per weekly pool from each five-point rise. Broam maintains a live `t3code-client` WebSocket connection to every joined workspace and calls `server.goOn` to continue held threads.
+  problems:
+    - >-
+        Dividing each provider separately forces identical percentage slices across providers, requires per-pool share exceptions and cross-provider thread moving, and blocks work on one provider even when the budget has combined capacity left.
+    - >-
+        Staggered provider reset days prevent a single provider reset boundary from representing a multi-provider budget week.
+    - >-
+        Long-polling `wait_for_start` holds open HTTP requests for two minutes and drops queued orchestrators after ten minutes when waits span hours.
+design-challenges:
+  combine-heterogeneous-pools: >-
+    Each independent weekly pool (one not `inside` another, such as `claude/7d`, `codex/weekly`, `antigravity/gemini-weekly`, `antigravity/claude-gpt-weekly`) learns `work_per_percent` in list-price USD after its first five points of rise, giving its seven-day capacity `C_p = 100 * work_per_percent_p`. Nested pools (such as `claude/7d-fable`) and shorter windows (such as `5h`) are excluded from the sum so capacity is never double-counted. Until at least one independent pool has a learned `work_per_percent`, combined capacity `C_total` is `unknown` (never an invented dollar value): budget gates stay open, UI and tools report capacity as unknown while learning rates, and only provider-local exhaustion, shorter-limit and time-reservation guards enforce limits. Once at least one independent pool is learned, any still-unlearned active pool temporarily contributes the mean `C_p` of the already-learned pools and marks `C_total` as `estimated: true` until its own five-point rise is measured.
+  handle-expiring-provider-windfalls: |-
+    Burning expiring surplus or an early reset on one provider must not shrink its own allowance twice or lock budgets out after the reset passes. Broam therefore tracks pool-scoped **windfall credit** (`W_p` USD) apart from ordinary rolling spend, paid as an explicit allowance (`paid.kind = "windfall"`) that is permanently excluded from `spent_7d(b)`:
+
+    - **Expiring surplus (final 48 hours):** For each independent pool `p`, let `plan_until = min(resets_at, expected_reset)` when an expected reset is active, and `hours_left = (plan_until - now) / 3600`. Let `remaining_time_pct = max(hours_left / window_hours * 100, 0)` and `remaining_above_reserve_pct = max((100 - reserve_pct) - used_pct, 0)`. When `hours_left <= 48` and `remaining_above_reserve_pct - remaining_time_pct >= 15` (15 percentage points is a trigger threshold only, not subtracted), `p` opens a windfall credit equal to `W_p = (remaining_above_reserve_pct - remaining_time_pct) * work_per_percent_p` less any `windfall` charges already paid on `p` in the current period.
+    - **Early reset and claimed held reset:** When pool `p` resets before its advertised seven-day period completes (including an early provider reset or a claimed held reset), the newly refilled capacity replaces prior-period spend that is still inside the trailing seven-day window. Broam credits `p` with a refill windfall equal to `min(prior_period_spend_in_7d_on_p, C_p * (1 - reserve_pct / 100))` less any refill windfall already paid in the new period, so budgets can immediately use the freshly refilled pool without waiting seven days for pre-reset intervals to age out.
+    - **Accounting:** While `W_p > 0` on pool `p`, interval charges on `p` are paid from `W_p` (`kind = "windfall"`) before drawing on a budget's rolling share or a loan, and never count against `spent_7d(b)` after the reset. Windfall credit never spends into the pool's reserve and ends automatically when `p` resets (for expiring surplus) or once exhausted.
+  phase-share-changes-smoothly: |-
+    A share change in an applied change set carries an `effective_at` timestamp (immediate or future) and an optional `grandfather_spent` flag for mid-window cuts (`new_share < old_share` with `new_share > 0`).
+
+    - **Scheduled future changes:** Stay pending in `share_schedule` until `now >= effective_at`. Pending increases do not pre-lock `Unassigned`; when `effective_at` arrives, Broam validates the division inside one transaction—applying the change when `Unassigned` has room, cancelling with an audit event if the budget was closed or merged, or marking the schedule `blocked` and raising an actionable Notification when shares would exceed `100% - reserve_pct`.
+    - **Immediate mid-window cuts with `grandfather_spent: true`:** Broam records a row in `budget_grandfather (budget_id, cut_at, scale_factor)` where `scale_factor = new_share / old_share` (nested cuts compose multiplicatively on earlier intervals). For rolling seven-day gating, intervals of `b` before `cut_at` are scaled by the product of all applicable `scale_factor` rows after that interval's end, while intervals at or after `cut_at` count at `1.0x`:
+
+      ```text
+      effective_spent_7d(b, now) = sum over intervals i in [now - 7d, now) of
+        ordinary_usd(b, i) * product(g.scale_factor for g in grandfather(b) where g.cut_at > i.end)
+      ```
+
+      A budget cut from 25% to 15% with 80% of its old share spent ($200 / $250) immediately stands at 80% of its new share ($120 / $150), keeping $30 of immediate room to continue at the new pace without locking out active work. As pre-cut intervals age past seven days, the scaling naturally disappears. The temporary unscaled excess (`$80` in the example) is absorbed by combined-pool margin and bounded by each provider pool's reserve guard, never blocking other budgets whose shares fit within the division.
+  wake-orchestrators-without-polling: |-
+    Queued coding-agent starts store `(start_id, workspace, thread_id, request_id, budget_id, models_json, work_type, expected_usd, wake_attempt, status, created_at, woken_at, next_try_at)` in `turns.db`. State transitions are strictly defined:
+
+    - `queued -> woken`: Triggered when the blocking budget gate and provider guard clear AND the calling thread itself is eligible to run right now (workspace reachable, thread not archived or deleted, thread has no active run in progress, and the calling thread's own budget/provider guard is open). Broam increments `wake_attempt`, reserves `expected_usd` for ten minutes, derives a per-attempt `command_id` and `message_id` from `(start_id, wake_attempt)` so T3 Code never deduplicates a retry against an earlier failed attempt, and sends the wake message via `server.goOn`.
+    - `woken -> begun`: The child or continued run begins in T3 Code; the reservation follows the run until its closing interval is counted.
+    - `woken -> queued` (retry): If `server.goOn` fails or is refused, or if ten minutes pass without `begun`, Broam drops the expired reservation and returns the start to `queued` **preserving its original `created_at` FIFO order**, with exponential backoff up to 5 minutes (`next_try_at`) when the workspace is unreachable.
+    - `queued | woken -> cancelled`: T3 Code confirms the calling thread was deleted or archived, or the caller invokes `withdraw_start`.
+proposed-design:
+  combined-capacity-and-rolling-window: |-
+    **Division sum (single definition).** Top-level active budget shares, `Unassigned`, and the global `reserve_pct` (default `10%`) always sum to exactly `100%`:
+
+    ```text
+    sum(active top-level budget shares) + Unassigned + reserve_pct = 100%
+    ```
+
+    Sub-slices inside ongoing budgets express a percentage of their parent budget and are excluded from the top-level 100% sum. The same `reserve_pct` acts as both the combined-pool reserve and each independent provider pool's exhaustion reserve guard.
+
+    **Total rolling capacity.** For each active independent weekly pool `p` with learned `work_per_percent_p`, `C_p = 100 * work_per_percent_p`. Because `work_per_percent_p` is learned directly from five-point rises, an active promotion is already reflected in `work_per_percent_p` once five points are measured during the promotion. A recorded promotion `(factor, ends_at)` scales `C_p` by `factor` **only** between the promotion's start and the first five points of rise measured after it begins, and thereafter predicts only the post-`ends_at` step-down (`work_per_percent_p / factor`) for ETAs and forecasts—never multiplying an already-learned promoted figure twice. `C_total = sum(C_p)`.
+
+    **Rolling seven-day budget spend.** For every active budget `b`, `ordinary_usd(b, i)` in closed interval `i` is `attributed_usd(b, i) - paid_allowance_usd(b, i)`, where `paid_allowance_usd` permanently subtracts **every** charge paid by any allowance (`override`, `need`, `windfall`, `release`, `returning`), whether or not that allowance is still active. `spent_7d(b)` is the closed-interval `effective_spent_7d(b, now)` (applying any active `budget_grandfather` scaling) plus live uncounted start reservations (`active_reservations(b)`) and loan claims (`active_claims(b)`). Unpriced requests inside a provider use that provider's rolling average USD per token (or implied pool rate) and flag the total as estimated.
+
+    **Share allowance and gate state.** Budget `b` has allowance `A_b = (S_b / 100) * C_total`:
+    - `open`: `C_total` is unknown, OR `spent_7d(b) < A_b`, OR `b` currently holds an active combined-pool loan.
+    - `narrowed`: Combined rolling spend `total_closed_7d + total_active_reservations + total_active_claims >= (1 - reserve_pct / 100 - 0.10) * C_total` (within 10 points of the global reserve) AND `spent_7d(b) >= 0.90 * A_b`. Limits automated concurrency for `b` to one active run at a time; operator-typed messages still pass.
+    - `closed`: `spent_7d(b) >= A_b` and no combined-pool loan or active override applies.
+
+    **Ongoing sub-slice cap.** When a thread attributes to a sub-slice `s` inside ongoing budget `b` with cap `K_s` (percentage of `b`), `s` has allowance `A_s = (K_s / 100) * A_b`. A turn or start in `s` requires both `b`'s gate and `s`'s cap to be open; combined-pool borrowing never bypasses an explicit sub-slice cap.
+
+    **Overrides on a rolling window.** An operator override specifies a combined-USD allowance (offered as `1%`, `3%`, `5%` of `C_total` at grant time, custom amount, or `no-limit`) and an expiry: `7 days` for bounded overrides, and `24 hours` (configurable up to 7 days) for `no-limit`, or earlier if withdrawn. Charges paid by an override draw from the reserve and are permanently recorded in `paid` (`kind = "override"`).
+  combined-pool-lending: |-
+    Lending operates once on the single combined rolling pool while protecting lenders from being locked out when they return to work:
+
+    - **Bounded lendable spare.** For each active budget `b` with `lends: true`, let `waiting_b` be the expected USD of held threads and queued starts attributed to `b`, and let `epic_holdback_b` be the rolling weekly share held back for an active epic's remaining estimate (`min(remaining_usd, max(A_b - spent_7d(b), 0))`). To prevent an idle budget from being stripped completely over a quiet weekend, `b` lends at most half of its idle margin:
+
+      ```text
+      spare_b = max(A_b - spent_7d(b) - waiting_b - epic_holdback_b, 0) * 0.5
+      ```
+
+    - **Lendable pool without double-counting reservations.** Let `total_closed_7d` be closed-interval ordinary spend across all budgets over `[now - 7d, now)`, `total_live` be `sum(active_reservations) + sum(active_claims)`, and `total_loans` be `sum(max(spent_7d(b) - A_b, 0))`:
+
+      ```text
+      lendable = min(
+        sum(spare_b) - total_loans,
+        C_total * (1 - reserve_pct / 100) - total_closed_7d - total_live
+      )
+      ```
+
+    - **Returning lenders.** Whenever budget `b` lends spare capacity that another budget borrows in an interval, Broam records `lent_usd(b, i)` in `counted`. If `b` later returns with `spent_7d(b) < A_b` while a provider pool is at its reserve, `b` is admitted past the provider reserve guard up to `min(sum_7d(lent_usd(b)), A_b - spent_7d(b))`, paid as `paid.kind = "returning"` from the reserve (never exceeding the pool's 99% hard stop).
+    - **Borrowing order.** Budgets with `never_borrows: false` and `S_b > 0` draw from `lendable` in order of lowest `borrowed_usd / A_b`, keeping a five-minute turn grace period while runs execute.
+  provider-pacing-and-local-guards: |-
+    Broam removes per-provider budget slicing, per-pool share exceptions and automatic cross-provider thread moving. Every provider pool publishes a **ProviderPacing** record updated every pass (fictional example at `now = 2027-03-09T12:00:00Z`, `reserve_pct = 10%`, `window_hours = 168`):
+
+    ```json
+    {
+      "pool": "antigravity/gemini-weekly",
+      "provider": "antigravity",
+      "label": "Antigravity · Gemini",
+      "used_pct": 10.0,
+      "elapsed_pct": 85.7,
+      "pace_delta_pct": -75.7,
+      "resets_at": "2027-03-10T12:00:00Z",
+      "hours_to_reset": 24.0,
+      "weekly_capacity_usd": 3000,
+      "windfall_usd": 1971,
+      "urgency": "high-surplus",
+      "promotion": null,
+      "held_resets": [],
+      "short_limits": [
+        { "id": "antigravity/5h", "used_pct": 12.0, "resets_at": "2027-03-09T15:00:00Z", "reserved_pct": 0 }
+      ],
+      "guard": "open"
+    }
+    ```
+
+    **Urgency tiers** (computed deterministically from `pace_delta_pct = used_pct - elapsed_pct`, `hours_to_reset` and `used_pct`):
+    - `exhausted` / `scarce`: pool is at or within 5 points of its reserve or shorter limit (`guard: "closed"` or `"narrowed"`).
+    - `ahead`: `pace_delta_pct >= +10` (burn is running hot—conserve).
+    - `on-pace`: `-10 < pace_delta_pct < +10`.
+    - `surplus`: `pace_delta_pct <= -10` and outside the windfall trigger.
+    - `high-surplus`: active windfall credit `W_p > 0` (expiring surplus or early-reset refill—favor aggressively).
+
+    **Provider-local guards.** A turn or start on `(provider, model)` checks every pool that model draws on (weekly pool, nested family pool such as Fable, and shorter windows such as `5h`). A provider pool blocks only when:
+    1. Its weekly or nested pool has reached `100 - reserve_pct`, EXCEPT for (a) a thread carrying an active operator override (admitted up to `99%`), or (b) a returning lender drawing up to its `lent_7d` allowance (admitted up to `99%`).
+    2. Its shorter limit has reached the `95%` ceiling—EXCEPT for an active operator override (admitted up to `99%`)—or an active [short-window time reservation](short-window-reservations.yml) protects room for another budget (which an operator passes only by granting an override that explicitly confirms crossing that reservation).
+  starts-workflows-and-ready-work: |-
+    - **Coding agents (`request_start` MCP tool):** Accepts `{ request_id, work_type, models, epic?, wake? }` where `models` is either one `{ provider_instance, model }` (chosen from live pacing) or an ordered fallback list (first model whose provider-local guard is open wins; Broam never reshuffles across per-provider budget silos). When blocked and `wake: true` (default), Broam queues the calling thread for `t3code-client` push wakeup (`wake-orchestrators-without-polling`). `wait_for_start` is removed from MCP.
+    - **Threadless workflows & scheduled jobs (`POST /v1/starts` HTTP API):** Callers without a calling thread keep `GET /v1/starts/<id>?wait=<seconds>` long-polling and NATS JetStream `broam.gate.*` events (updated to emit combined budget gates and provider-guard state).
+    - **Ready work:** Preserved on combined capacity and provider windfalls. When combined rolling usage is below `1 - reserve_pct / 100 - 0.02` (or an independent pool has `W_p > 0`), Broam releases the next ready item with a `2% * C_total` (or remaining `W_p`) allowance paid as `paid.kind = "release"`, launching over NATS `broam.ready.released` and HTTP `POST /v1/starts` with `launch-id` as before.
+  xolotl-forward-proxy-cost-export: |-
+    Xolotl's `LoggedCapture::request_record` already computes `api_equivalent_cost` via `ModelCatalog::forward_proxy_metadata` for Code Assist/Antigravity requests stored in Xolotl's SQLite `request_log` (which Broam consumes via `/usage-intervals`). Extending `Forwarded` in `wyrd-company/xolotl` (`src/forward_proxy/capture.rs` and `src/export/mod.rs`, tracked in `wyrd-company/xolotl#294`) to carry `cost: Option<f64>` and `context_window: Option<u64>` into `forwarded_record` ensures ClickHouse `xolotl.exchanges_all` matches Xolotl's `request_log` for cross-provider analytics and calibration.

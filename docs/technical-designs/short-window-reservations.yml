@@ -1,0 +1,65 @@
+$schema: https://refinery.systems/ontology/technical-design
+relationships:
+  related-to:
+    - combined-capacity-and-pacing
+    - unified-budgets-and-attribution
+objective: >-
+  Allow operators to schedule recurring or one-off reservations on providers' shorter rate-limit windows (such as five-hour limits) so heavy concurrent work cannot lock out a protected budget whose rolling seven-day share is available.
+background:
+  current-design: >-
+    Broam tracks shorter provider limits (windows shorter than a day, such as five-hour limits) and holds all budgets uniformly when a shorter limit approaches 95%, regardless of which budget has untouched weekly room.
+  problems:
+    - >-
+        A heavy automated epic can exhaust a provider's five-hour limit right before or during a person's scheduled work or learning session, locking them out for hours even though their own budget has plenty of rolling share left.
+design-challenges:
+  avoid-cross-window-conversion-fragility: >-
+    A five-hour window's dollar capacity differs from a weekly pool's and varies by provider. Expressing each time reservation directly as a percentage `reserved_pct` (`1..80`) of the target shorter window avoids fragile week-to-short-window conversion math while letting the UI display historical short-window usage during that time block as a hint.
+  prevent-pre-window-exhaustion: >-
+    Because a five-hour limit carries spend forward across hours, holding non-protected work only at the start minute of a reserved window is too late if the window is already at 92%. Broam applies a lead-in guard before the window starts whenever the short window's `resets_at` falls after the reservation's `start_at`: non-protected work is capped once the active short window overlaps the upcoming reservation.
+  credit-protected-budget-spend: >-
+    The short-window `used_pct` reported by a provider includes spend made by the protected budget itself. Subtracting the protected budget's own spend during the active short window from `reserved_pct` ensures other budgets are not held back after the protected budget has already consumed the room reserved for it.
+  handle-timezones-and-dst: >-
+    Recurring reservations store an explicit IANA timezone (`tz`, such as `America/Los_Angeles`), days of week (`0..6`), local start time (`HH:MM`) and duration in minutes. Next occurrences are expanded with `Intl` / temporal wall-clock math so daylight-saving transitions preserve local clock time cleanly (skipping nonexistent spring-forward minutes to the next valid instant and taking the first occurrence on fall-back).
+proposed-design:
+  data-model: |-
+    Stored in `broam.db` and mutated only through staged [change sets](unified-budgets-and-attribution.yml):
+
+    ```sql
+    CREATE TABLE time_reservation (
+      id TEXT PRIMARY KEY,
+      budget_id TEXT NOT NULL REFERENCES budget(id),
+      name TEXT NOT NULL,
+      providers_json TEXT NOT NULL, -- ["claude", "codex", "antigravity"] or ["*"]
+      reserved_pct REAL NOT NULL,   -- 1..80, percentage of each covered short limit
+      kind TEXT NOT NULL,           -- "recurring" | "once"
+      tz TEXT NOT NULL,             -- IANA timezone
+      days_json TEXT,               -- recurring: [1,2,3,4,5]
+      start_local TEXT,             -- recurring: "13:00"
+      start_at INTEGER,             -- once: UTC epoch seconds
+      duration_min INTEGER NOT NULL,
+      release_idle_min INTEGER,     -- optional: release early if target budget sends nothing for N min after start
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL
+    ) STRICT;
+    ```
+
+    **Overlap validation:** Change-set validation refuses any schedule where overlapping enabled reservations on the same provider sum to more than `80%` (strictly below the `95%` short-window ceiling, leaving at least `15%` headroom and preventing mutually blocking `50% + 50%` deadlocks).
+  enforcement-rules: |-
+    For any provider short pool `s` (`window_secs < 86400`, with latest `used_pct`, `began_at`, `resets_at` and learned or estimated short-window USD capacity `C_short`):
+    1. Find every enabled `time_reservation` covering `s.provider` whose interval `[win_start, win_end)` either contains `now` (`active`) or starts before `s.resets_at` (`lead-in`, because spend right now persists into the reserved window).
+    2. If `release_idle_min` is set and `now >= win_start + release_idle_min * 60` with zero measured or active runs in `r.budget_id` since `win_start`, release that occurrence early for the rest of `[win_start, win_end)`.
+    3. For each active or lead-in reservation `r`, compute how much of its reserved margin is still unused by its own budget in the current short window (`used_by_target_pct = attributed_short_window_pct(r.budget_id, s)`):
+
+       ```text
+       remaining_reserved_pct(r) = max(r.reserved_pct - used_by_target_pct, 0)
+       ```
+
+    4. For a turn or `request_start` belonging to budget `b`:
+       - Compute `other_reserved_pct = sum(remaining_reserved_pct(r))` over all active or lead-in reservations `r` where `r.budget_id != b`.
+       - Effective short-window ceiling for `b` is `ceiling(b) = max(95 - other_reserved_pct, 0)`. When `b` is the sole reserved budget active, `other_reserved_pct = 0` so `ceiling(b) = 95%`; when two different budgets hold overlapping reservations (summing to at most `80%`), each budget's ceiling protects the other's remaining reserved slice (`95 - remaining_reserved_pct(other)`).
+       - **Turn check:** When `s.used_pct >= ceiling(b)`, Broam holds the turn with reason `"<provider> 5-hour limit reserves <N>% remaining for <budget> until <time>"`.
+       - **Start admission check:** Estimate the start's short-window impact `expected_short_pct = (expected_usd / C_short) * 100` (falling back to `5%` when `C_short` is not yet learned). When `s.used_pct + expected_short_pct > ceiling(b)`, Broam refuses immediate admission and queues the start for push wakeup when the short window resets or the reservation ends/releases.
+       - **Operator overrides:** An active override passes the `95%` short-window ceiling (up to `99%`), and crosses another budget's active reservation only when the operator explicitly confirms overriding that reservation.
+       - Work belonging to the protected budget still counts normally against its own rolling seven-day budget share.
+  visibility-and-ui: |-
+    Active and upcoming (next 24 hours) reservations appear on the provider pacing panel, in `show_budget` MCP responses, and in the **Time Reservations** section (desktop and mobile). Agents can propose adding, editing or removing reservations through `propose_change_set`, and operators approve them like any other change set.
