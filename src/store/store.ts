@@ -11,6 +11,7 @@ import type { Beginning } from "../pools/periods.ts";
 import { DAY, endOf, HOUR, INTERVAL, MINUTE, WEEK, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
 import { DRIVERS } from "../sources/sessions.ts";
 import { parseStoredNeedAnswer, type ParsedNeed, type RequestSample } from "../turns/need.ts";
+import { Books } from "./books.ts";
 import { BUDGET_TABLES, FIRST_BUDGET, UNASSIGNED_BUDGET } from "./budget-tables.ts";
 import { Database, type Access, type Row, type Tables } from "./database.ts";
 import { takeStore } from "./from-0-2.ts";
@@ -642,11 +643,14 @@ const addedUp = (charges: readonly SettledCharge[]): SettledCharge[] => summed(c
 /** What was measured, what people set, and what T3 Code's servers have. One connection writes it, and others can read it meanwhile. */
 export class Store {
   readonly #db: Database;
+  /** What is kept for the budgets, the types of work and the report of 0.3. */
+  readonly books: Books;
   #callerSecret: Uint8Array | undefined;
 
   constructor(folder: string | null, access: Exclude<Access, "alone"> = "write", now?: () => Seconds) {
     if (folder !== null) mkdirSync(folder, { recursive: true, mode: 0o700 });
     this.#db = new Database(folder, TABLES, access, now);
+    this.books = new Books(this.#db);
     if (access === "write") this.#run("INSERT INTO secret VALUES ('caller', ?) ON CONFLICT DO NOTHING", randomBytes(32));
   }
 
