@@ -10,6 +10,28 @@ kiroshi:
 
 # Everything below can be left out.
 
+# Sign-in for Broam's own web interface. The client at the provider has to allow https://broam.example.com/auth/callback.
+oidc:
+  issuer: https://idp.example.com
+  client-id: broam
+  client-secret:
+    vault:
+      path: broam/oidc
+      key: client-secret
+  public-url: https://broam.example.com
+  session-ttl: 24h  # default
+  access:  # one of allowed-subjects, required-claim or provider-restricted
+    allowed-subjects:
+      - operator-sub-1
+
+# Kynes tokens with which an operator lets an agent close an epic. Without this, an operator closes every epic.
+kynes:
+  service-url: https://kynes.example.com
+  pinned-keys:
+    alice: ed25519/0000000000000000000000000000000000000000000000000000000000000000
+  revocation: required  # default
+  timeout: 5s  # default
+
 # Gate events, for workflows that wait for one. Without this, budgets and holds still work.
 nats:
   url: nats://nats.example.com:4222

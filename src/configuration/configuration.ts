@@ -205,7 +205,8 @@ function namedSource(given: readonly { readonly name: string; readonly path: rea
   return { values, originOf: (path) => ({ name: nameOf(path), folder }) };
 }
 
-function valueOf({ isList }: Setting, name: string, text: string): unknown {
+function valueOf({ isList, isSwitch }: Setting, name: string, text: string): unknown {
+  if (isSwitch) return text === "true" ? true : text;
   if (!isList) return text;
   try {
     return JSON.parse(text);

@@ -36,22 +36,24 @@ Rules shared by both programs:
 - **Relative paths:** A relative path starts at the folder of the file it appears in, or at the current working folder when given in an environment variable or flag. `~/` expands to the current user's home folder.
 - **Whole-unit overrides:** Each secret object and `vault.auth` are replaced as a whole by a higher-precedence source rather than merged key by key.
 - **OpenBao sign-in scoping:** A `vault.auth` setting applies only to the `vault.address` active where it was set. Changing `vault.address` at a higher layer clears an inherited `vault.auth` so credentials are never sent to a different server.
-- **List values:** Array settings passed in an environment variable or flag use JSON array syntax (for example `["command","arg"]`). `pools` can only be set in the YAML file.
+- **List values:** Array settings passed in an environment variable or flag use JSON array syntax (for example `["command","arg"]`). `pools` and `kynes.pinned-keys` can only be set in the YAML file.
 - **Container health checks:** The container image's built-in health check resolves `listen-address` from `/etc/broam/config.yml` and environment variables, not from flags passed on the container's command line. Configure the container through the file or environment variables.
 
 ## Broam service (`broam serve`)
 
-The settings of `broam serve`, read from `/etc/broam/config.yml`. Budgets, limits, the reserve, workspaces and people are not settings. People change those on Broam's pages in T3 Code.
+The settings of `broam serve`, read from `/etc/broam/config.yml`. Budgets, limits, the reserve, workspaces and people are not settings. People change those on Broam's pages.
 
 ### Top-level sections
 
 - `xolotl` (required): The gateway that measures your providers' use and refuses the conversations on hold.
 - `kiroshi` (required): The Kiroshi people sign in to. Broam reads its public key from there and takes changes from no one else.
+- `oidc`: Sign-in for Broam's own web interface, straight with an OpenID Connect provider. Without it, `/ui` says how to set it up, and Broam's pages are in T3 Code alone. Use the provider that Kiroshi uses, so that a person is the same one in both.
+- `kynes`: How Broam checks the [Kynes](https://github.com/wyrd-company/kynes) tokens with which operators let an agent close an epic. Without it, Broam accepts no token, and an agent's closure is a proposal. `service-url` has to be there unless `revocation` is `skip`.
 - `nats`: Where Broam publishes gate events. Without it, budgets and holds work, workflows that wait for an event are not woken, and ready work is not launched.
 - `pools`: Corrections only. Broam finds every limit your providers report, and which models draw on it. Name one here when Broam's pages show it matched to the wrong models, or as the wrong part of another limit. What an entry leaves out stays as Broam finds it.
 - `listen-address`: The IP address and port Broam listens on.
 - `state-dir`: The folder that holds Broam's database files.
-- `ca-file`: A PEM file of certificate authorities to trust besides the system's, for Xolotl, Kiroshi, NATS, OpenBao and the T3 Code servers.
+- `ca-file`: A PEM file of certificate authorities to trust besides the system's, for Xolotl, Kiroshi, the identity provider, Kynes, NATS, OpenBao and the T3 Code servers.
 - `vault`: The OpenBao server and sign-in for every secret here that is read from OpenBao.
 
 ### Service settings
@@ -67,6 +69,25 @@ The settings of `broam serve`, read from `/etc/broam/config.yml`. Budgets, limit
 | `xolotl.key.timeout` | duration (`<n>ms` or `<n>s`) | `"10s"` | No | `BROAM_XOLOTL_KEY_TIMEOUT` | `--xolotl-key-timeout` | How long `command` may take. |
 | `xolotl.key.value` | string | — | When chosen | `BROAM_XOLOTL_KEY_VALUE` | None (file or env only) | The secret itself. For trying Broam out only. |
 | `kiroshi.url` | HTTPS URL (or localhost HTTP) | — | Yes | `BROAM_KIROSHI_URL` | `--kiroshi-url` | The address of the Kiroshi Controller, as people open it. It has to be HTTPS, because Broam reads Kiroshi's key from there. HTTP works only for an address on the same machine. |
+| `oidc.issuer` | HTTPS URL (or localhost HTTP) | — | No | `BROAM_OIDC_ISSUER` | `--oidc-issuer` | The address of the provider, exactly as its discovery document names it. It has to be HTTPS. HTTP works only for an address on the same machine. |
+| `oidc.client-id` | string | — | No | `BROAM_OIDC_CLIENT_ID` | `--oidc-client-id` | The ID of the client that the provider has for Broam. |
+| `oidc.client-secret.vault.mount` | string | `"secret"` | No | `BROAM_OIDC_CLIENT_SECRET_VAULT_MOUNT` | `--oidc-client-secret-vault-mount` | The mount of the store. |
+| `oidc.client-secret.vault.path` | string | — | When chosen | `BROAM_OIDC_CLIENT_SECRET_VAULT_PATH` | `--oidc-client-secret-vault-path` | The path of the secret in the store. |
+| `oidc.client-secret.vault.key` | string | — | When chosen | `BROAM_OIDC_CLIENT_SECRET_VAULT_KEY` | `--oidc-client-secret-vault-key` | The key in the secret that holds the value. |
+| `oidc.client-secret.file` | path | — | When chosen | `BROAM_OIDC_CLIENT_SECRET_FILE` | `--oidc-client-secret-file` | A file that holds the secret and nothing else. |
+| `oidc.client-secret.command` | array of string | — | When chosen | `BROAM_OIDC_CLIENT_SECRET_COMMAND` | `--oidc-client-secret-command` | A command that prints the secret, as a list of its parts. |
+| `oidc.client-secret.timeout` | duration (`<n>ms` or `<n>s`) | `"10s"` | No | `BROAM_OIDC_CLIENT_SECRET_TIMEOUT` | `--oidc-client-secret-timeout` | How long `command` may take. |
+| `oidc.client-secret.value` | string | — | When chosen | `BROAM_OIDC_CLIENT_SECRET_VALUE` | None (file or env only) | The secret itself. For trying Broam out only. |
+| `oidc.public-url` | HTTPS URL (or localhost HTTP) | — | No | `BROAM_OIDC_PUBLIC_URL` | `--oidc-public-url` | The address at which people open Broam's web interface, without a path. The client at the provider has to allow `<public-url>/auth/callback`. It has to be HTTPS. HTTP works only for `localhost`, `127.0.0.1` and `[::1]`, for trying Broam out. |
+| `oidc.session-ttl` | duration (`<n>m`, `<n>h` or `<n>d`) | `"24h"` | No | `BROAM_OIDC_SESSION_TTL` | `--oidc-session-ttl` | How long a person stays signed in, in minutes, hours or days. Broam checks `access` again at every call all the same. |
+| `oidc.access.allowed-subjects` | array of string | — | When chosen | `BROAM_OIDC_ACCESS_ALLOWED_SUBJECTS` | `--oidc-access-allowed-subjects` | The people who may, each by the `sub` that the provider has for them. |
+| `oidc.access.required-claim.name` | string | — | When chosen | `BROAM_OIDC_ACCESS_REQUIRED_CLAIM_NAME` | `--oidc-access-required-claim-name` | The claim's name. |
+| `oidc.access.required-claim.value` | string | — | When chosen | `BROAM_OIDC_ACCESS_REQUIRED_CLAIM_VALUE` | None (file or env only) | The value that it has to have. Of a claim that is a list, one value has to be this. |
+| `oidc.access.provider-restricted` | `true` | — | When chosen | `BROAM_OIDC_ACCESS_PROVIDER_RESTRICTED` | `--oidc-access-provider-restricted` | Whoever the provider signs in to this client may. Set it only when the provider itself lets nobody else in. Broam says so in its log at each start. |
+| `kynes.pinned-keys` | map of names to string | — | No | File only | File only | The operators who may let an agent close an epic, each by their handle in Kynes, with their public key in Kynes's own form. Broam takes no key from the Kynes service. Taking an entry away ends all tokens of that operator at the next start. It can only be set in the file. |
+| `kynes.service-url` | HTTPS URL (or localhost HTTP) | — | No | `BROAM_KYNES_SERVICE_URL` | `--kynes-service-url` | The address of the Kynes service, from which Broam reads the list of revoked tokens. It has to be HTTPS. HTTP works only for an address on the same machine. |
+| `kynes.revocation` | `required`, `skip` | `"required"` | No | `BROAM_KYNES_REVOCATION` | `--kynes-revocation` | `required` reads the list of revoked tokens for every token, and closes nothing while it cannot be read. `skip` asks nobody, so a revoked token closes an epic until it expires. Broam says so in its log at each start. |
+| `kynes.timeout` | duration (`1s` to `10s`) | `"5s"` | No | `BROAM_KYNES_TIMEOUT` | `--kynes-timeout` | How long the check of one token may take, from `1s` to `10s`. |
 | `nats.url` | `nats://` or `tls://` URL | — | No | `BROAM_NATS_URL` | `--nats-url` | The NATS server, with JetStream on. Broam publishes to the stream `BROAM`, and creates it when there is none. |
 | `nats.credentials.vault.mount` | string | `"secret"` | No | `BROAM_NATS_CREDENTIALS_VAULT_MOUNT` | `--nats-credentials-vault-mount` | The mount of the store. |
 | `nats.credentials.vault.path` | string | — | When chosen | `BROAM_NATS_CREDENTIALS_VAULT_PATH` | `--nats-credentials-vault-path` | The path of the secret in the store. |
@@ -82,7 +103,7 @@ The settings of `broam serve`, read from `/etc/broam/config.yml`. Budgets, limit
 | `pools[].part` | number | — | No | File only | File only | How much of the provider's limit for all models this one is, in percent. Broam knows it for Claude's Fable limit alone, which is 50 by [Claude's help page](https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan), and the Budgets page shows Fable's figures by it. What is held or let go never depends on it. |
 | `listen-address` | `host:port` | `"0.0.0.0:8420"` | No | `BROAM_LISTEN_ADDRESS` | `--listen-address` | The IP address and port Broam listens on. |
 | `state-dir` | path | `"/data"` | No | `BROAM_STATE_DIR` | `--state-dir` | The folder that holds Broam's database files. |
-| `ca-file` | path | — | No | `BROAM_CA_FILE` | `--ca-file` | A PEM file of certificate authorities to trust besides the system's, for Xolotl, Kiroshi, NATS, OpenBao and the T3 Code servers. |
+| `ca-file` | path | — | No | `BROAM_CA_FILE` | `--ca-file` | A PEM file of certificate authorities to trust besides the system's, for Xolotl, Kiroshi, the identity provider, Kynes, NATS, OpenBao and the T3 Code servers. |
 | `vault.address` | `http://`, `https://`, or `unix://` URL | — | No | `BROAM_VAULT_ADDRESS` (or `BAO_ADDR`, `VAULT_ADDR`) | `--vault-address` | The OpenBao server: an address, or `unix://` and the path of a socket. `BAO_ADDR` and then `VAULT_ADDR` also set it. |
 | `vault.auth.mode` | `"none"`, `"token"`, `"approle"` | — | When chosen | `BROAM_VAULT_AUTH_MODE` | `--vault-auth-mode` | How to sign in to OpenBao. Without it, there is no sign-in. |
 | `vault.auth.token.file` | path | — | When chosen | `BROAM_VAULT_AUTH_TOKEN_FILE` | `--vault-auth-token-file` | A file that holds the secret and nothing else. |

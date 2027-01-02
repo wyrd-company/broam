@@ -201,7 +201,7 @@ proposed-design:
 
     | Tool | Kind | Scope & Purpose |
     | --- | --- | --- |
-    | `show_budget` | Read | Cross-workspace: returns this thread's attribution and gate, all active budgets and epics (outcomes, `https` GitHub link, thread group, rules/sub-slices, share, rolling 7d spend, epic cumulative spend vs bet, live ETA, `bet_status`), live provider pacing signals, managed work types, and pending/recently-decided change sets. |
+    | `show_budget` | Read | Cross-workspace: returns this thread's attribution and gate, all active budgets and epics (outcomes, `https` GitHub link, thread group, rules/sub-slices, share, rolling 7d spend, epic cumulative spend vs bet, live ETA, `bet_status`), live provider pacing signals, managed work types, and the pending change sets. What an operator decided of one reaches its subscribers in the message that wakes them. |
     | `list_threads` | Read | Cross-workspace (all joined workspaces visible to the Broam instance): lists/filters threads by workspace, budget, Unassigned, held, group, project, repo or date window with thread ID, title, group/project/repo, model, assigned budget and recent spend. |
     | `show_report` | Read | Cross-workspace: returns UTC calendar-week or date-range reporting summaries (ongoing share utilization and `expired_usd`, epic cumulative actual-vs-bet accuracy and duration, Unassigned/override leakage by top repositories, providers and work types). |
     | `request_start` | Direct mutate | Checks combined rolling gate, active old limits and chosen provider pool guards; reserves expected spend when open or queues the calling thread for `t3code-client` push wakeup when blocked. |

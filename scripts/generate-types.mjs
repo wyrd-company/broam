@@ -39,6 +39,7 @@ function members(schema, indent) {
 /** The type of a schema. What `if` asks beside it is for a validator, and stays out of the type. */
 function typeOf(schema, indent = "") {
   if (schema === false) return "never"; // A member that must not be there.
+  if (schema === true) return "unknown"; // A member that has to be there, in a part beside the schema that says what it is.
   if (schema.$ref !== undefined) return named(schema.$ref);
   if ("const" in schema) return literal(schema.const);
   if (schema.enum !== undefined) return union(schema.enum.map(literal));
@@ -49,9 +50,11 @@ function typeOf(schema, indent = "") {
   }
   // Values that can grow: those there are, for an editor to offer, and any other text.
   if (isOpen(schema)) return `${typeOf(schema.anyOf[0])} | (string & {})`;
-  const choices = schema.oneOf ?? schema.anyOf;
+  // Choices beside members say which of those go together, which is for a validator.
+  const choices = schema.properties === undefined ? (schema.oneOf ?? schema.anyOf) : undefined;
   if (choices !== undefined) return union(choices.map((choice) => typeOf(choice, indent)));
   if (schema.properties !== undefined) return `{\n${members(schema, `${indent}  `)}${indent}}`;
+  if (schema.type === "object" && typeof schema.additionalProperties === "object") return `Readonly<Record<string, ${typeOf(schema.additionalProperties, indent)}>>`;
   if (schema.type === "object") return "Readonly<Record<string, unknown>>";
   if (schema.type === "array") return list(typeOf(schema.items, indent));
   const types = [schema.type].flat();

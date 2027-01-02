@@ -7,7 +7,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { LIST } from "../src/hook/tools.ts";
 import { agentTools, hookConfiguration, read, ROOT, serviceConfiguration } from "./specifications.mjs";
 
 const SERVICE_SCHEMA_SRC = "docs/specifications/configuration.service.schema.v1.json";
@@ -36,6 +35,7 @@ function formatType(part, root) {
     const names = full.oneOf.map((choice) => choice.$ref?.split("/").at(-1) ?? formatType(choice, root));
     return `one of ${names.join(", ")}`;
   }
+  if (full.type === "object" && typeof full.additionalProperties === "object") return `map of names to ${formatType(full.additionalProperties, root)}`;
   if (full.type === "array") {
     const itemType = formatType(full.items, root);
     return `array of ${itemType}`;
@@ -43,6 +43,8 @@ function formatType(part, root) {
   if (full.type === "string" && full.pattern !== undefined) {
     if (part.$ref === "#/$defs/HttpUrl") return "HTTP/HTTPS URL";
     if (full.pattern.startsWith("^(https://")) return "HTTPS URL (or localhost HTTP)";
+    if (full.pattern === "^([1-9]|10)s$") return "duration (`1s` to `10s`)";
+    if (full.pattern.endsWith("(m|h|d)$")) return "duration (`<n>m`, `<n>h` or `<n>d`)";
     if (full.pattern.startsWith("^(nats|tls)://")) return "`nats://` or `tls://` URL";
     if (full.pattern.startsWith("^(https?|unix)://")) return "`http://`, `https://`, or `unix://` URL";
     if (full.pattern.includes("(ms|s)")) return "duration (`<n>ms` or `<n>s`)";
@@ -50,7 +52,7 @@ function formatType(part, root) {
     return "string";
   }
   if (part.$ref === "#/$defs/Path") return "path";
-  return String(full.type ?? "object");
+  return [full.type ?? "object"].flat().join(" or ");
 }
 
 /** Escape pipe characters and collapse whitespace for Markdown table cells. */
@@ -145,13 +147,14 @@ function collectRows(schema, prefix) {
             const envDisplay = aliases.length > 0 ? `${envName} (or ${aliases.join(", ")})` : envName;
             const flagDisplay = nextPath.at(-1) === "value" ? "None (file or env only)" : `\`--${kebab}\``;
             const defaultVal = propResolved.default !== undefined ? `\`${JSON.stringify(propResolved.default)}\`` : "—";
+            const isMap = propResolved.type === "object"; // Its names are a person's own, so no variable or flag can have them.
             const row = {
               path: key,
               type: formatType(prop, schema),
               defaultVal,
               required: reqLabel,
-              envVar: envDisplay,
-              cliFlag: flagDisplay,
+              envVar: isMap ? "File only" : envDisplay,
+              cliFlag: isMap ? "File only" : flagDisplay,
               description: propResolved.description ?? parentDesc,
             };
             byKey.set(key, row);
@@ -250,7 +253,7 @@ function buildConfigMarkdown(service, hook) {
     "- **Relative paths:** A relative path starts at the folder of the file it appears in, or at the current working folder when given in an environment variable or flag. `~/` expands to the current user's home folder.",
     "- **Whole-unit overrides:** Each secret object and `vault.auth` are replaced as a whole by a higher-precedence source rather than merged key by key.",
     "- **OpenBao sign-in scoping:** A `vault.auth` setting applies only to the `vault.address` active where it was set. Changing `vault.address` at a higher layer clears an inherited `vault.auth` so credentials are never sent to a different server.",
-    "- **List values:** Array settings passed in an environment variable or flag use JSON array syntax (for example `[\"command\",\"arg\"]`). `pools` can only be set in the YAML file.",
+    "- **List values:** Array settings passed in an environment variable or flag use JSON array syntax (for example `[\"command\",\"arg\"]`). `pools` and `kynes.pinned-keys` can only be set in the YAML file.",
     "- **Container health checks:** The container image's built-in health check resolves `listen-address` from `/etc/broam/config.yml` and environment variables, not from flags passed on the container's command line. Configure the container through the file or environment variables.",
     "",
     "## Broam service (`broam serve`)",
@@ -325,10 +328,11 @@ function inputRows({ properties = {}, required = [] }, before = "") {
   return Object.entries(properties).flatMap(([name, part]) => [
     `| \`${before}${name}\` | ${cell(formatType(part, {}))} | ${"default" in part ? `\`${JSON.stringify(part.default)}\`` : "—"} | ${required.includes(name) ? "Yes" : "No"} | ${cell(part.description)} |`,
     ...(part.items?.properties === undefined ? [] : inputRows(part.items, `${before}${name}[].`)),
+    ...(part.properties === undefined ? [] : inputRows(part, `${before}${name}.`)),
   ]);
 }
 
-/** The tools that this version of the hook has, for people who want to know what their agents can do with them. */
+/** The tools, for people who want to know what their agents can do with them. */
 function buildToolsMarkdown({ $defs: tools }) {
   return [
     "---",
@@ -340,21 +344,22 @@ function buildToolsMarkdown({ $defs: tools }) {
     "",
     "# Tools for coding agents",
     "",
-    "In a workspace that has joined, Claude Code, Codex and Antigravity can ask Broam themselves: what their budget has left, and whether work that they want to hand to another thread may begin. The agent that runs an epic can say what it needs, and that it is finished. `broam-hook setup` adds the tools to T3 Code, and T3 Code gives them to every thread. An agent finds out what they do by itself, so you do not have to tell it.",
+    "In a workspace that has joined, Claude Code, Codex and Antigravity can ask Broam themselves: what their budget has left, how each provider stands, and whether work that they want to hand to another thread may begin. They can put changes of budgets before you, and the agent that runs an epic can say what it needs and that it is done. `broam-hook setup` adds the tools to T3 Code, and T3 Code gives them to every thread. An agent finds out what they do by itself, so you do not have to tell it.",
     "",
     "**See them or take them away.** In T3 Code, open **Settings → Tools**. The server is called `broam`. **Remove** takes it away until `setup` runs again. To keep the tools away, ask an agent to switch that server off in T3 Code. It stays off, also when `setup` runs again, until you press **Turn on** beside it. Budgets hold threads with or without the tools.",
     "",
     "**When a thread gets them.** A new thread has them from its first turn. An open thread of Claude Code or Codex gets them at its next turn, and an open thread of Antigravity does not.",
     "",
-    "**What you are asked.** A thread with full access uses them without asking. In a supervised thread, Claude Code and Antigravity ask you before each call, as for any tool, and Codex before `finish_epic`.",
+    "**What you are asked.** A thread with full access uses them without asking. In a supervised thread, Claude Code and Antigravity ask you before each call, as for any tool, and Codex before `close_epic`.",
     "",
-    "No tool changes a share or a limit, but the end of an epic gives its share back to its project, and you can [undo that](projects-and-epics.md). None shows the workspace's token. When Broam does not answer, each tool says so and tells the agent to go on.",
+    "No tool changes a share or a limit by itself. What an agent proposes waits until you apply it, and an epic closes only when you let its thread do that, or apply the closure. None shows the workspace's token. When Broam does not answer, each tool says so and tells the agent to go on.",
     "",
     "Each description below is what an agent reads, so \"you\" is the agent there.",
     "",
-    ...LIST.flatMap(({ name, description }) => {
-      const { "x-examples": [{ arguments: given, text }], ...input } = tools[name];
-      return [`## ${name}`, "", description, "", "| Input | Type | Default | Required | Description |", "| --- | --- | --- | --- | --- |", ...inputRows(input), "", `With \`${JSON.stringify(given)}\` it can answer:`, "", "```text", text, "```", ""];
+    ...Object.entries(tools).flatMap(([name, { description, "x-examples": [{ arguments: given, text }], ...input }]) => {
+      const rows = inputRows(input);
+      const takes = rows.length === 0 ? ["It takes nothing.", ""] : ["| Input | Type | Default | Required | Description |", "| --- | --- | --- | --- | --- |", ...rows, ""];
+      return [`## ${name}`, "", description, "", ...takes, `With \`${JSON.stringify(given)}\` it can answer:`, "", "```text", text, "```", ""];
     }),
   ].join("\n");
 }
