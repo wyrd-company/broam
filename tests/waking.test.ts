@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { suite, test } from "node:test";
 
-import type { AdmittedDelegation, StartAnswer } from "../src/interface/v0-2/http-api.generated.ts";
+import type { AdmittedDelegation, StartAnswer } from "../src/interface/http-api.generated.ts";
 import { Holding } from "./holding.ts";
 import { until } from "./until.ts";
 
@@ -16,15 +16,10 @@ suite("a start that waits for its thread to be woken, in the running service", (
     desk.open("orchestrator", "claude-code");
     await desk.over("orchestrator", desk.send("orchestrator"));
     await broam.close();
-    const body = { "request-id": "task-1", owner: "storefront", "work-type": "building", "for-thread": "orchestrator", delegated: true, models: [CLAUDE] } as const;
+    const body = { "request-id": "task-1", owner: broam.storefrontId, "work-type": "building", "for-thread": "orchestrator", delegated: true, wake: true, models: [CLAUDE] } as const;
     const ask = (): Promise<StartAnswer> => serving.automation<StartAnswer>("POST", "/v1/starts", body);
-    assert.equal((await ask()).status, "waiting");
+    assert.equal((await ask()).status, "queued");
 
-    // The update to 0.3 turns what waits for a thread into what wakes it. Nothing in the interface of 0.2 asks for that.
-    await serving.halt();
-    const turns = new DatabaseSync(join(serving.dataDir(), "turns.db"));
-    assert.equal(turns.prepare("UPDATE start SET status = 'queued' WHERE status = 'waiting' AND for_thread IS NOT NULL").run().changes, 1);
-    turns.close();
     await serving.restart();
     await until(() => serving.box.isFollowed);
     assert.equal(desk.dispatched.length, 0, "there is no room yet");

@@ -35,7 +35,7 @@ test("a held reset is on the page with when to claim it, and is announced once f
     // One percent an hour comes to its reserve before the week and the held reset end, and until then a claim would throw away what is left.
     await broam.work(MONDAY + 2.5 * DAY, { one: 1.2 });
     await look(49);
-    assert.ok((await broam.person("budgets", {})).division.pools[0]!["reaches-reserve-at"] !== null);
+    assert.ok((await broam.person("budgets", {})).pacing[0]!["reaches-reserve-at"] !== null);
     assert.deepEqual([(await held())[0]!["claim-by"], said()], [null, []]);
     nats.loseAck = 1;
     await look(90);

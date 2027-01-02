@@ -128,7 +128,7 @@ suite("Broam 0.3.0 HTTP API, Change Sets, Audit Trail, and Delegated Closure", (
     assert.equal(res.status, 200);
     assert.ok("result" in json, `${action} refused: ${JSON.stringify(json)}`);
     assertResult(action, json.result);
-    return json.result as PeopleActions[Action]["result"];
+    return json.result as unknown as PeopleActions[Action]["result"];
   }
 
   async function addThread(id: string, rest: { group?: { id: string; name: string } } = {}): Promise<void> {

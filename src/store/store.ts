@@ -1785,7 +1785,17 @@ export class Store {
 
   /** When the first change was made that set a limit and still stands, or `null`. */
   firstLimit(): Seconds | null {
-    return this.#get("SELECT min(at) AS at FROM change WHERE undone_by IS NULL AND sets_limit = 1")!["at"] as number | null;
+    return this.#get(`
+      SELECT min(at) AS at FROM (
+        SELECT at FROM change WHERE undone_by IS NULL AND sets_limit = 1
+        UNION ALL
+        SELECT created_at AS at FROM budget WHERE kind != 'system'
+        UNION ALL
+        SELECT created_at AS at FROM time_reservation
+        UNION ALL
+        SELECT decided_at AS at FROM change_set WHERE status = 'applied' AND decided_at IS NOT NULL AND operations_json LIKE '%"reserve.set"%'
+      )
+    `)!["at"] as number | null;
   }
 
   /** Everything that is set, by its name, in the order in which it was first set. */

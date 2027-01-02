@@ -3,10 +3,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { suite, test } from "node:test";
 
-import type { Budget, StartAnswer } from "../src/interface/v0-2/http-api.generated.ts";
+import type { StartAnswer } from "../src/interface/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
-import { Serving } from "./serving.ts";
+import { rules, Serving } from "./serving.ts";
 import { MONDAY } from "./told.ts";
 
 const CLAUDE = { "provider-instance": "claudeAgent", model: "claude-opus-5-6" } as const;
@@ -18,13 +18,26 @@ suite("room of a short limit that is kept for a budget at a time, in the running
       await broam.thread("one");
       await broam.thread("two", { project: "docs" });
       await broam.work(MONDAY + DAY, { one: 0.1 });
-      for (const [name, project] of [["Storefront", "shop"], ["Docs", "docs"]] as const) await broam.change("budget.add", { budget: { name, product: null, share: 30, covers: [{ kind: "project", workspace: broam.box.id, project }] } });
-      const docs = broam.budgetId("docs");
+      for (const [name, project] of [["Storefront", "shop"], ["Docs", "docs"]] as const) {
+        await broam.apply([{ op: "budget.create", name, kind: "ongoing", share: 30, rules: rules({ projects: [{ workspace: broam.box.id, project }] }) }]);
+      }
+      const storefront = broam.budgetId("Storefront");
+      const docs = broam.budgetId("Docs");
 
-      // Docs has half of every short limit for the next two hours. Nobody could ask for that in 0.2.
-      const store = new DatabaseSync(join(broam.dataDir(), "broam.db"));
-      store.prepare("INSERT INTO time_reservation (id, budget_id, name, providers_json, reserved_pct, kind, tz, start_at, duration_min, enabled, created_at) VALUES ('res_1', ?, 'Mornings', '[\"*\"]', 50, 'once', 'UTC', ?, 120, 1, 0)").run(docs, broam.clock.now);
-      store.close();
+      await broam.apply([
+        {
+          op: "reservation.upsert",
+          budget: docs,
+          name: "Mornings",
+          providers: ["*"],
+          "reserved-pct": 50,
+          kind: "once",
+          tz: "UTC",
+          "start-at": new Date(broam.clock.now * 1000).toISOString(),
+          "duration-min": 120,
+          enabled: true,
+        },
+      ]);
       const until = broam.clock.now + 2 * HOUR;
       const week = { name: "7d", used: 3, resetsAt: MONDAY + WEEK, length: WEEK };
       const read = async (short: number): Promise<void> => {
@@ -35,13 +48,13 @@ suite("room of a short limit that is kept for a budget at a time, in the running
       const blocked = async (project: string): Promise<readonly string[]> =>
         (await broam.person("turn.check", { thread: { workspace: broam.box.id, thread: `new-in-${project}` }, project, "provider-instance": "claudeAgent", model: "claude-opus-5-6" })).blocked?.reasons.map(({ text }) => text) ?? [];
       let last = 0;
-      const start = (owner: Budget["id"]): Promise<StartAnswer> => broam.automation("POST", "/v1/starts", { "request-id": `start-${++last}`, owner, "work-type": "building", models: [CLAUDE] });
+      const start = (owner: string): Promise<StartAnswer> => broam.automation("POST", "/v1/starts", { "request-id": `start-${++last}`, owner, "work-type": "building", models: [CLAUDE] });
 
       await read(44);
       assert.deepEqual([await blocked("shop"), await blocked("docs")], [[], []], "a turn begins below the 45% that are left for the others");
-      const answer = await start("storefront");
+      const answer = await start(storefront);
       assert.equal(answer.status, "waiting", "a start does not, because what it is expected to use would go past them");
-      assert.equal((await start("docs")).status, "admitted");
+      assert.equal((await start(docs)).status, "admitted");
 
       await read(60);
       const [reason] = await blocked("shop");

@@ -6,7 +6,20 @@ import { join } from "node:path";
 
 import { DatabaseSync } from "node:sqlite";
 import { loadService } from "../src/configuration/service.ts";
-import type { Budget, BudgetsPage, Choices, Division, EnvironmentsPage, OpenBudget, PeopleActions, PlannedEpic, ProviderColumn, Refusal, Source, Estimate, JoinAnswer } from "../src/interface/v0-2/http-api.generated.ts";
+import type {
+  BudgetsPage,
+  ChangeSetApplied,
+  ChangeSetSaved,
+  Choices,
+  EnvironmentsPage,
+  JoinAnswer,
+  OpenBudget,
+  Operation,
+  PeopleActions,
+  ProviderColumn,
+  Refusal,
+  Rules,
+} from "../src/interface/http-api.generated.ts";
 import { DAY, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { Service } from "../src/service.ts";
 import type { EventSink } from "../src/sources/nats.ts";
@@ -15,7 +28,7 @@ import type { OpenRelease } from "../src/allowances/releases.ts";
 import type { LaunchLookup } from "../src/starts/types.ts";
 import { Store, type SettledPeriod } from "../src/store/store.ts";
 import { TurnStore } from "../src/store/turn-store.ts";
-import { assertDefined, assertResult } from "./definition-v0-2.ts";
+import { assertDefined, assertResult } from "./definition.ts";
 import { KiroshiStandIn } from "./stand-ins/kiroshi.ts";
 import { T3CodeStandIn, type StandInThread } from "./stand-ins/t3code.ts";
 import { XolotlStandIn } from "./stand-ins/xolotl.ts";
@@ -23,42 +36,72 @@ import { setOldLimit } from "./old-limits.ts";
 import { MONDAY } from "./told.ts";
 import { until } from "./until.ts";
 
-/** What the Budgets page with each of its rows and its form, and the Environments page have together. */
-export interface Overview extends Omit<BudgetsPage, "division" | "environments" | "providers">, Pick<Choices, "work-types" | "thread-groups" | "workflows">, Pick<EnvironmentsPage, "unjoined" | "join-command" | "unread-providers">, Pick<OpenBudget, "finished" | "held-threads"> {
-  readonly division: Omit<Division, "budgets"> & { readonly budgets: readonly (Budget & { readonly covers: readonly Source[] })[] };
-  readonly workspaces: readonly (EnvironmentsPage["environments"][number] & Pick<Choices["environments"][number], "covered-by"> & { readonly projects: Choices["environments"][number]["projects"] })[];
-  readonly planned: readonly (PlannedEpic & { readonly estimate: Estimate })[];
-  readonly overrides: OpenBudget["extra-usage"];
+/** Builds a full 0.3 `Rules` object with defaults for omitted fields. */
+export const rules = (partial: Partial<Rules> = {}): Rules => ({
+  "work-types": [],
+  "thread-groups": [],
+  repos: [],
+  projects: [],
+  workspaces: [],
+  operator: null,
+  ...partial,
+});
+
+/** What the Budgets page with each of its open budget details, choices, and the Environments page have together. */
+export interface Overview
+  extends Omit<BudgetsPage, "environments" | "providers">,
+    Pick<Choices, "closed-budgets" | "work-types" | "old-limits" | "thread-groups" | "operators" | "workflows">,
+    Pick<EnvironmentsPage, "unjoined" | "join-command" | "unread-providers">,
+    Pick<OpenBudget, "held-threads"> {
+  readonly overrides: OpenBudget["overrides"];
+  readonly workspaces: readonly (EnvironmentsPage["environments"][number] &
+    Pick<Choices["environments"][number], "budget"> & {
+      readonly projects: Choices["environments"][number]["projects"];
+    })[];
   readonly resets: ProviderColumn["resets"];
   readonly models: ProviderColumn["models"];
-  /** By the provider, those that left some out. */
   readonly "accounts-left-out": readonly { readonly provider: { readonly id: string; readonly name: string }; readonly accounts: number }[];
 }
 
-type Ask = <Action extends keyof PeopleActions>(action: Action, payload: PeopleActions[Action]["payload"]) => Promise<{ readonly result?: PeopleActions[Action]["result"]; readonly refused?: Refusal }>;
-/** Puts an overview together from the answers that have its parts. */
+type Ask = <Action extends keyof PeopleActions>(
+  action: Action,
+  payload: PeopleActions[Action]["payload"],
+) => Promise<{ readonly result?: PeopleActions[Action]["result"]; readonly refused?: Refusal }>;
+
+/** Puts an overview together from the 0.3 People actions that have its parts. */
 export async function overviewOf(ask: Ask): Promise<Overview> {
   const result = async <Action extends keyof PeopleActions>(action: Action, payload: PeopleActions[Action]["payload"]): Promise<PeopleActions[Action]["result"]> => {
     const { result: found, refused } = await ask(action, payload);
     return found ?? assert.fail(JSON.stringify(refused));
   };
-  const { environments: _, providers, division, ...page } = await result("budgets", {});
-  // A budget can go between two answers.
-  const rows = new Map((await Promise.all(division.budgets.map(async ({ id }) => [id, (await ask("budget", { budget: id })).result] as const))).flatMap(([id, row]) => (row === undefined ? [] : [[id, row]])));
-  const all = <Name extends "finished" | "held-threads" | "extra-usage">(name: Name): OpenBudget[Name][number][] => [...rows.values()].flatMap((row) => row[name] as readonly OpenBudget[Name][number][]);
+  const { environments: _, providers, ...page } = await result("budgets", {});
+  const allBudgetIds = page.budgets.map(({ id }) => id);
+  const rows = new Map(
+    (await Promise.all(allBudgetIds.map(async (id) => [id, (await ask("budget", { budget: id })).result] as const))).flatMap(([id, row]) =>
+      row === undefined ? [] : [[id, row]],
+    ),
+  );
+  const heldThreads = [...rows.values()].flatMap((row) => row["held-threads"]);
+  const numberOf = ({ id }: OpenBudget["overrides"][number]): number => Number(id.split("-").at(-1));
+  const overrides = [...rows.values()]
+    .flatMap((row) => row.overrides)
+    .toSorted((one, other) => numberOf(other) - numberOf(one));
   const [offered, there] = [await result("choices", {}), await result("environments", {})];
-  const numberOf = ({ id }: OpenBudget["extra-usage"][number]): number => Number(id.split("-").at(-1));
   return {
     ...page,
-    division: { ...division, budgets: division.budgets.map((budget) => ({ ...budget, covers: budget.id === "unassigned" ? [] : (rows.get(budget.id)?.covers.map(({ source }) => source) ?? []) })) },
-    planned: offered.epics.filter((epic): epic is PlannedEpic & { readonly estimate: Estimate } => epic.estimate !== null),
-    finished: all("finished").toSorted((one, other) => Date.parse(other.at) - Date.parse(one.at)),
-    "held-threads": all("held-threads"),
-    overrides: all("extra-usage").toSorted((one, other) => numberOf(other) - numberOf(one)),
+    "closed-budgets": offered["closed-budgets"],
+    "held-threads": heldThreads,
+    overrides,
     "work-types": offered["work-types"],
+    "old-limits": offered["old-limits"],
     "thread-groups": offered["thread-groups"],
+    operators: offered.operators,
     workflows: offered.workflows,
-    workspaces: there.environments.flatMap((one) => offered.environments.filter(({ id }) => id === one.id).map((other) => ({ ...one, "covered-by": other["covered-by"], projects: other.projects }))),
+    workspaces: there.environments.flatMap((one) =>
+      offered.environments
+        .filter(({ id }) => id === one.id)
+        .map((other) => ({ ...one, budget: other.budget, projects: other.projects })),
+    ),
     unjoined: there.unjoined,
     "join-command": there["join-command"],
     "unread-providers": there["unread-providers"],
@@ -68,7 +111,7 @@ export async function overviewOf(ask: Ask): Promise<Overview> {
   };
 }
 
-/** Broam with stand-ins for everything around it, on a clock that the test holds or on the real one, and one workspace that has joined. Every answer is checked against the definition. */
+/** Broam with stand-ins for everything around it, on a clock that the test holds or on the real one, and one workspace that has joined. Every answer is checked against the 0.3 definition. */
 export class Serving {
   /** With the real clock, Broam also asks for what is new by itself. */
   readonly clock: { now: Seconds };
@@ -210,11 +253,17 @@ export class Serving {
     await this.broam.look();
   }
 
-  /** The ID of a budget that 0.2 knows by its path. */
-  budgetId(path: string): string {
+  /** The ID of a budget by its legacy owner path or current active name. */
+  budgetId(nameOrPath: string): string {
     const db = new DatabaseSync(join(this.#folder, "data", "broam.db"), { readOnly: true });
     try {
-      return db.prepare("SELECT budget_id FROM budget_alias WHERE legacy_owner = ?").get(path)!["budget_id"] as string;
+      const alias = db.prepare("SELECT budget_id FROM budget_alias WHERE legacy_owner = ?").get(nameOrPath) as { budget_id: string } | undefined;
+      if (alias !== undefined) return alias.budget_id;
+      const byName = db.prepare("SELECT id FROM budget WHERE name = ? AND closed_at IS NULL").get(nameOrPath) as { id: string } | undefined;
+      if (byName !== undefined) return byName.id;
+      const any = db.prepare("SELECT id FROM budget WHERE name = ?").get(nameOrPath) as { id: string } | undefined;
+      if (any !== undefined) return any.id;
+      throw new Error(`No budget found for ${nameOrPath}`);
     } finally {
       db.close();
     }
@@ -273,33 +322,86 @@ export class Serving {
   overview(changed?: Record<string, unknown>): Promise<Overview> {
     return overviewOf((action, payload) => this.asked(action, payload, changed));
   }
-  /** Makes a change with an ID of its own. Fills in `revision`, `saw`, or `held-run` from the current view unless the caller names one. */
+
+  /** Stages a 0.3 Change Set as an operator draft. */
+  async stage(
+    operations: readonly Operation[],
+    opts: { readonly rationale?: string; readonly changed?: Record<string, unknown> | undefined; readonly revision?: number; readonly id?: string } = {},
+  ): Promise<ChangeSetSaved> {
+    const hasCreate = operations.some(({ op }) => op === "budget.create");
+    if (hasCreate) for (const [provider, usd] of Object.entries(this.learnsBy)) await this.learn(usd, provider);
+    return this.person(
+      "change-set.save",
+      {
+        "change-id": randomUUID(),
+        ...(opts.id === undefined ? {} : { "change-set-id": opts.id }),
+        ...(opts.revision === undefined ? {} : { "expected-cs-revision": opts.revision }),
+        ...(opts.rationale === undefined ? {} : { rationale: opts.rationale }),
+        operations: [...operations],
+      },
+      opts.changed,
+    );
+  }
+
+  /** Stages and immediately applies a 0.3 Change Set as an operator. */
+  async apply(
+    operations: readonly Operation[],
+    opts: { readonly rationale?: string; readonly changed?: Record<string, unknown> | undefined; readonly changeId?: string } = {},
+  ): Promise<ChangeSetApplied> {
+    const beforeIds = new Set((await this.person("budgets", {}, opts.changed)).budgets.map(({ id }) => id));
+    const saved = await this.stage(operations, opts);
+    const page = await this.person("budgets", {}, opts.changed);
+    const applied = await this.person(
+      "change-set.apply",
+      {
+        "change-id": opts.changeId ?? randomUUID(),
+        "change-set-id": saved["change-set"].id,
+        "expected-cs-revision": saved["change-set"].revision,
+        "expected-division-revision": page["division-revision"],
+      },
+      opts.changed,
+    );
+    if (this.keepsShares && operations.some(({ op }) => op === "budget.create")) {
+      const afterBudgets = (await this.person("budgets", {}, opts.changed)).budgets;
+      const createdIds = afterBudgets.map(({ id }) => id).filter((id) => !beforeIds.has(id));
+      const disableOps: Operation[] = [
+        { op: "budget.update", budget: "bdg_unassigned", lends: false },
+        ...createdIds.map((budget): Operation => ({ op: "budget.update", budget, lends: false })),
+      ];
+      const nextSaved = await this.stage(disableOps, { rationale: "Disable lending", changed: opts.changed });
+      const nextPage = await this.person("budgets", {}, opts.changed);
+      await this.person(
+        "change-set.apply",
+        {
+          "change-id": randomUUID(),
+          "change-set-id": nextSaved["change-set"].id,
+          "expected-cs-revision": nextSaved["change-set"].revision,
+          "expected-division-revision": nextPage["division-revision"],
+        },
+        opts.changed,
+      );
+    }
+    return applied;
+  }
+
+  /** Makes a direct 0.3 People mutation with an ID of its own. Fills in `revision` or `held-run` from the current view unless the caller names one. */
   async change<Action extends keyof PeopleActions>(
     action: Action,
     payload: Action extends "need.ask"
       ? (Omit<Extract<PeopleActions["need.ask"]["payload"], { readonly "held-run": string }>, "change-id" | "held-run"> & { readonly "held-run"?: string })
         | Omit<Extract<PeopleActions["need.ask"]["payload"], { readonly "message-id": string }>, "change-id">
-      : Omit<PeopleActions[Action]["payload"], "change-id" | "revision" | "saw" | "held-run"> &
-          Partial<Pick<PeopleActions[Action]["payload"], Extract<"revision" | "saw" | "held-run", keyof PeopleActions[Action]["payload"]>>>,
+      : Omit<PeopleActions[Action]["payload"], "change-id" | "revision" | "held-run"> &
+          Partial<Pick<PeopleActions[Action]["payload"], Extract<"revision" | "held-run", keyof PeopleActions[Action]["payload"]>>>,
     id: string = randomUUID(),
     changed?: Record<string, unknown>,
   ): Promise<PeopleActions[Action]["result"]> {
-    if (action === "budget.add") for (const [provider, usd] of Object.entries(this.learnsBy)) await this.learn(usd, provider);
-    const needsRevision = action === "shares.save" || action === "budget.add" || action === "budget.edit" || action === "budget.remove" || action === "epic.finish" || action === "lending.save" || action === "limit.end" || action === "workspace.hold" || action === "workspace.remove";
-    const revision = needsRevision && !("revision" in payload) ? { revision: (await this.person("budgets", {})).division.revision } : {};
     let extra: Record<string, unknown> = {};
-    if (action === "thread.label" && !("saw" in payload)) {
-      const ref = (payload as { readonly thread: { readonly workspace: string; readonly thread: string } }).thread;
-      const view = await this.asked("thread", { thread: ref });
-      extra = { saw: view.result?.label ?? { owner: { value: null, from: null }, "work-type": { value: null, from: null }, operator: { value: null, from: null } } };
-    } else if ((action === "thread.move" || (action === "need.ask" && !("message-id" in payload))) && !("held-run" in payload)) {
+    if (action === "need.ask" && !("message-id" in payload) && !("held-run" in payload)) {
       const ref = (payload as { readonly thread: { readonly workspace: string; readonly thread: string } }).thread;
       const view = await this.asked("thread", { thread: ref });
       extra = { "held-run": view.result?.["held-run"] ?? "missing-held-run" };
     }
-    const made = await this.person(action, { "change-id": id, ...revision, ...extra, ...payload } as PeopleActions[Action]["payload"], changed);
-    if (action === "budget.add" && this.keepsShares) for (const budget of ["unassigned", (made as PeopleActions["budget.add"]["result"]).budget]) await this.change("lending.save", { budget, lends: false });
-    return made;
+    return this.person(action, { "change-id": id, ...extra, ...payload } as PeopleActions[Action]["payload"], changed);
   }
 
   /** Has threads work until a time, each at so many percent of Claude's week an hour. A thread's conversation has its name. */
@@ -316,7 +418,7 @@ export class Serving {
     await this.broam.look();
     if (learns) await this.learn();
     // Whose the conversations are is known once the threads were read.
-    await until(async () => (await this.broam.look(), (await this.overview()).workspaces[0]!["without-thread"].length === 0));
+    await until(async () => (await this.broam.look(), (await this.overview()).workspaces[0]!["without-thread-7d-usd"] === 0));
   }
 
   /** The provider begins a week. */
@@ -346,6 +448,6 @@ export class Serving {
     // T3 Code tells its changes in their order, so when Broam knows the one after this, it knows this.
     const next = randomUUID();
     this.box.setThread({ id: next, project: "shop", title: "" });
-    await until(async () => (await this.person("threads", { threads: [{ workspace: this.box.id, thread: next }] })).threads.length === 1);
+    await until(async () => (await this.asked("thread", { thread: { workspace: this.box.id, thread: next } })).result !== undefined);
   }
 }

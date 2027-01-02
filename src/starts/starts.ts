@@ -1255,7 +1255,7 @@ export class Starts {
         if (wtWarning !== null) warnings.push(wtWarning);
       }
       if (start.isNamed && start.owner !== "" && start.owner !== "unassigned" && !start.owner.startsWith("bdg_") && books.alias(start.owner) === null) {
-        warnings.push({ kind: "unknown-owner", text: `Broam has no budget for "${start.owner}".` });
+        warnings.push({ kind: "unknown-path", text: `Broam has no budget for "${start.owner}".` });
       }
     }
     return { start: id, "request-id": requestId, budget: { id: budgetId, name }, warnings };

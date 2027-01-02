@@ -18,11 +18,11 @@ suite("what a person can say of a reset", () => {
     broam = await Serving.start();
   });
   afterEach(() => broam.stop());
-  const division = async () => (await broam.person("budgets", {})).division;
-  const claude = async () => (await division()).pools.find(({ id }) => id === pool)!;
-  const refused = async (...resets: ReturnType<typeof expect>[]) => (await broam.asked("reset.expect", { "change-id": randomUUID(), resets })).refused?.code;
+  const pacing = async () => (await broam.person("budgets", {})).pacing;
+  const claude = async () => (await pacing()).find(({ pool: id }) => id === pool)!;
+  const refused = async (...resets: ReturnType<typeof expect>[]) => (await broam.asked("expected-reset.set", { "change-id": randomUUID(), resets })).refused?.code;
   const undoRefused = async (undo: string) => (await broam.asked("change.undo", { "change-id": randomUUID(), undo })).refused?.code;
-  const set = (offset: number | null, id = randomUUID()) => broam.change("reset.expect", { resets: [expect(offset)] }, id);
+  const set = (offset: number | null, id = randomUUID(), poolId = pool) => broam.change("expected-reset.set", { resets: [expect(offset, poolId)] }, id);
   const advance = async (offset: number) => {
     broam.clock.now = MONDAY + offset;
     await broam.broam.look();
@@ -31,32 +31,30 @@ suite("what a person can say of a reset", () => {
   test("an earlier plan moves the lines and forecast, leaves the week and reserve alone, and is editable and undoable", async () => {
     await broam.thread("build");
     await broam.work(MONDAY + 2 * DAY, { build: 0.25 });
-    const before = await division();
+    const before = await broam.person("budgets", {});
     const id = randomUUID();
     const edit = randomUUID();
     const result = await set(3 * DAY, id);
-    const after = await division();
-    const one = after.pools[0]!;
+    const after = await broam.person("budgets", {});
+    const one = after.pacing[0]!;
     assert.deepEqual(one["expected-reset"], { pool, by: "Ana Lee", state: "expected", at: at(3 * DAY) });
-    assert.deepEqual([one["resets-at"], one["plan-until"], one["even-pace"]], [at(WEEK), at(3 * DAY), 60]);
-    assert.ok(one.forecast! < before.pools[0]!.forecast!);
-    assert.ok(one["above-reserve"]! > before.pools[0]!["above-reserve"]!);
-    assert.ok(after.budgets[0]!.pools[0]!.own.line! > before.budgets[0]!.pools[0]!.own.line!);
-    assert.deepEqual([one.used, after.reserve, after.revision], [before.pools[0]!.used, before.reserve, before.revision]);
+    assert.deepEqual([one["resets-at"], one["plan-until"]], [at(WEEK), at(3 * DAY)]);
+    assert.ok(one["elapsed-pct"]! > before.pacing[0]!["elapsed-pct"]!);
+    assert.deepEqual([one["used-pct"], after["division-revision"]], [before.pacing[0]!["used-pct"], before["division-revision"]]);
     await set(4 * DAY, edit);
     assert.deepEqual(await set(3 * DAY, id), result);
     assert.equal((await claude())["plan-until"], at(4 * DAY));
     assert.equal(await undoRefused(id), "cannot-undo");
     await broam.restart();
     await broam.change("change.undo", { undo: edit });
-    assert.deepEqual(await division(), after);
+    assert.deepEqual(await pacing(), after.pacing);
     const removal = randomUUID();
     await set(null, removal);
-    assert.deepEqual(await division(), before);
+    assert.deepEqual(await pacing(), before.pacing);
     await broam.change("change.undo", { undo: removal });
-    assert.deepEqual(await division(), after);
+    assert.deepEqual(await pacing(), after.pacing);
     await broam.change("change.undo", { undo: id });
-    assert.deepEqual(await division(), before);
+    assert.deepEqual(await pacing(), before.pacing);
   });
 
   test("nothing changes on a bad time or repeated limit, and undo cannot put back a time that is over", async () => {
@@ -80,12 +78,11 @@ suite("what a person can say of a reset", () => {
     await set(time);
     await advance(time + 70 * MINUTE);
     const due = await claude();
-    assert.deepEqual([due["expected-reset"]!.state, due["even-pace"], due.forecast], ["due", 90, due.used]);
+    assert.deepEqual([due["expected-reset"]!.state, due["hours-to-reset"]], ["due", 0]);
     const deadline = time + 2 * HOUR;
     await advance(deadline);
     const unknown = await claude();
     assert.deepEqual([unknown["expected-reset"]!.state, unknown["plan-until"]], ["unknown", at(WEEK)]);
-    assert.ok(unknown.forecast! > due.forecast!);
     broam.read(12, MONDAY + deadline);
     await advance(deadline);
     assert.equal((await claude())["expected-reset"]!.state, "missed");
@@ -98,7 +95,7 @@ suite("what a person can say of a reset", () => {
       broam.xolotl.reads.push({ provider: "claude", at: reset, windows: [{ name: "7d", used: 0, resetsAt: reset + WEEK, length: WEEK }] });
       await advance(reset - MONDAY);
       const fresh = await claude();
-      assert.deepEqual([fresh["expected-reset"], fresh.used, fresh.forecast, store.expectedResets().size], [null, 0, null, 0]);
+      assert.deepEqual([fresh["expected-reset"], fresh["used-pct"], store.expectedResets().size], [null, 0, 0]);
     } finally {
       store.close();
     }
@@ -133,7 +130,7 @@ suite("what a person can say of a reset", () => {
     broam.xolotl.reads.push({ provider: "claude", at: first, windows: [{ name: "7d", used: 1, resetsAt: first + WEEK, length: WEEK }] });
     await advance(4 * HOUR);
     const one = await claude();
-    assert.deepEqual([one["began-at"], one.used, one["expected-reset"]], [at(4 * HOUR), 1, null]);
+    assert.deepEqual([one["began-at"], one["used-pct"], one["expected-reset"]], [at(4 * HOUR), 1, null]);
   });
 
   test("a stale reading cannot prove a miss, and a Fable claim that lowers both weeks ends both entries", async () => {
@@ -141,32 +138,34 @@ suite("what a person can say of a reset", () => {
     const read = (offset: number, used: number, resetsAt: number) => broam.xolotl.reads.push({ provider: "claude", at: MONDAY + offset, windows: ["7d", "7d-fable"].map((name) => ({ name, used, resetsAt: MONDAY + resetsAt, length: WEEK })) });
     read(0, 20, WEEK);
     await advance(MINUTE);
-    await broam.change("reset.expect", { resets: [expect(HOUR), expect(2 * HOUR, family)] });
+    await set(HOUR, randomUUID(), pool);
+    await set(2 * HOUR, randomUUID(), family);
     read(4 * HOUR, 20, WEEK - DAY);
     await advance(4 * HOUR);
-    assert.deepEqual((await division()).pools.map((one) => one["expected-reset"]?.state), ["unknown", "unknown"]);
+    assert.deepEqual((await pacing()).map((one) => one["expected-reset"]?.state), ["unknown", "unknown"]);
     read(5 * HOUR, 0, WEEK);
     await advance(5 * HOUR);
-    assert.deepEqual((await division()).pools.map((one) => [one.used, one["expected-reset"]]), [[0, null], [0, null]]);
+    assert.deepEqual((await pacing()).map((one) => [one["used-pct"], one["expected-reset"]]), [[0, null], [0, null]]);
   });
 
-  test("both Antigravity allowances can change at once and come back with one undo", async () => {
+  test("both Antigravity allowances can change and undo independently", async () => {
     const [other, gemini] = ["antigravity/3p-weekly", "antigravity/gemini-weekly"] as const;
     const limits = (begun: boolean) => broam.box.setLimits({ readAt: broam.clock.now, windows: [{ id: "gemini-weekly", minutes: WEEK / MINUTE, used: 10, resetsAt: MONDAY + WEEK }, { id: "3p-weekly", minutes: WEEK / MINUTE, used: 0, ...(begun && { resetsAt: MONDAY + WEEK }) }] });
     limits(false);
-    await until(async () => (await broam.broam.look(), (await division()).pools.length === 2));
+    await until(async () => (await broam.broam.look(), (await pacing()).length === 2));
     assert.equal(await refused(expect(DAY, gemini), expect(DAY, other)), "time-not-possible");
-    const plans = async () => (await division()).pools.map((one) => one["expected-reset"]?.at ?? null);
+    const plans = async () => (await pacing()).map((one) => one["expected-reset"]?.at ?? null);
     assert.deepEqual(await plans(), [null, null]);
     broam.clock.now += MINUTE;
     limits(true);
-    await until(async () => (await broam.broam.look(), (await division()).pools.every((p) => p["began-at"] !== null)));
-    await broam.change("reset.expect", { resets: [expect(DAY, gemini)] });
+    await until(async () => (await broam.broam.look(), (await pacing()).every((p) => p["began-at"] !== null)));
+    await set(DAY, randomUUID(), gemini);
     assert.deepEqual(await plans(), [at(DAY), null]);
     const id = randomUUID();
-    await broam.change("reset.expect", { resets: [expect(2 * DAY, gemini), expect(DAY, other)] }, id);
+    await set(2 * DAY, id, gemini);
+    await set(DAY, randomUUID(), other);
     assert.deepEqual(await plans(), [at(2 * DAY), at(DAY)]);
     await broam.change("change.undo", { undo: id });
-    assert.deepEqual(await plans(), [at(DAY), null]);
+    assert.deepEqual(await plans(), [at(DAY), at(DAY)]);
   });
 });

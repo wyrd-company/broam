@@ -124,8 +124,11 @@ export function needOfThread(
   const qRow = questionOf(front, workspace, thread);
   const removals = store.removals();
   if (latest === null || isRemovedPress(latest, removals)) return { need: null, isAsking: false };
-  const isAsking = qRow !== null && qRow.number === latest.number && (qRow.state === "asked" || qRow.state === "owed");
+  const isAsking = qRow !== null && qRow.number === latest.number && qRow.state === "asked";
   if (isAsking) return { need: { state: "asking", since: time(latest.at) }, isAsking: true };
+  if (qRow !== null && qRow.number === latest.number && qRow.state === "owed" && latest.answeredAt === null) {
+    return { need: { state: "none" }, isAsking: false };
+  }
   if (latest.answeredAt === null) return { need: null, isAsking: false };
   if (latest.answer === null || latest.answer.kind === "none") return { need: { state: "none" }, isAsking: false };
   if (latest.answer.kind === "requests") {
@@ -321,7 +324,13 @@ export function turnCheckView(context: CheckContext, payload: TurnCheckPayload):
   const ws = front.workspaces.find(({ id }) => id === workspace);
   const provider = providerForInstance(ws, payload["provider-instance"]);
   const heldWorkspaces = new Set(store.workspaces().filter((w) => w.held).map((w) => w.id));
-  const by = attributions(store);
+  const by = attributions(store, (w, id) => {
+    const known = store.books.factsOf({ workspace: w, thread: id });
+    if (w === workspace && id === thread && known.project === null && payload.project !== undefined) {
+      return { ...known, project: payload.project };
+    }
+    return known;
+  });
   const facts: BlockersFacts = {
     standing: { ...standing, narrowedHolders: front.narrowedHolders ?? [] },
     now,

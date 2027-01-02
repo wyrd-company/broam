@@ -3,12 +3,12 @@ import { createHash } from "node:crypto";
 import { suite, test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { StartAnswer } from "../src/interface/v0-2/http-api.generated.ts";
+import type { StartAnswer } from "../src/interface/http-api.generated.ts";
 import { DAY, HOUR, WEEK } from "../src/pools/types.ts";
 import { Starts } from "../src/starts/starts.ts";
 import { Database } from "../src/store/database.ts";
 import { Turns } from "../src/turns/turns.ts";
-import { Serving } from "./serving.ts";
+import { rules, Serving } from "./serving.ts";
 import { T3CodeStandIn } from "./stand-ins/t3code.ts";
 import { MONDAY } from "./told.ts";
 import { until } from "./until.ts";
@@ -48,20 +48,21 @@ async function serving({ workspaces, idle, starts }: Load): Promise<{ readonly s
       await srv.join(box, `xol_${box.name}`);
     }
     await srv.broam.look();
-    await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 90, covers: boxes.map(({ id }) => ({ kind: "workspace", workspace: id })) } });
+    await srv.apply([{ op: "budget.create", name: "Storefront", kind: "ongoing", share: 90, rules: rules({ workspaces: boxes.map(({ id }) => id) }) }]);
+    const storefront = srv.budgetId("Storefront");
     for (let index = 0; index < starts; index++) {
       const { status } = await srv.automation<StartAnswer>("POST", "/v1/starts", { "request-id": `start-${index}`, project: "shop", "work-type": "building", models: [{ "provider-instance": "codex", model: CODEX.model }] });
       assert.equal(status, "admitted");
     }
     await srv.halt();
     const turns = srv.turns();
-    turns.addRelease({ item: "ready-1", work: { kind: "owner", owner: "storefront" }, limit: { provider: "codex", account: "codex-1", window: "7d" }, amount: 2, at: srv.clock.now, idleSince: srv.clock.now, launch: "launch-1", launchNumber: 1, launches: false });
+    turns.addRelease({ item: "ready-1", work: { kind: "owner", owner: storefront }, limit: { provider: "codex", account: "codex-1", window: "7d" }, amount: 2, at: srv.clock.now, idleSince: srv.clock.now, launch: "launch-1", launchNumber: 1, launches: false });
     turns.close();
     await srv.restart();
     await srv.broam.look();
     // Whoever is followed again has given all of its threads and the list of its provider instances, and what follows from that is done.
     await until(() => boxes.every((box) => box.isFollowed && box.isSubscribed("subscribeServerConfig")));
-    await until(async () => (await srv.person("threads", { threads: boxes.map((box) => ({ workspace: box.id, thread: `${box.name}-0` })) })).threads.length === boxes.length);
+    await until(async () => (await Promise.all(boxes.map((box) => srv.asked("thread", { thread: { workspace: box.id, thread: `${box.name}-0` } })))).every(({ result }) => result !== undefined));
     await sleep(300);
   } catch (error) {
     await stop();

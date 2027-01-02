@@ -150,7 +150,7 @@ export function peopleActions({ store, changes, changeSets, combining, standings
     summary: string,
     auditChanges: FieldChanges,
     work: Parameters<Changes["make"]>[3],
-    bumpDivision = true,
+    bumpDivision = false,
   ): Made => {
     const person = by(call);
     const answer = changes.make(id, action, person, () => {
@@ -359,7 +359,7 @@ export function peopleActions({ store, changes, changeSets, combining, standings
     "change.undo": ({ "change-id": id, undo }, call) => {
       const person = by(call);
       const answer = changes.undo(id, undo, person);
-      store.bumpDivisionRevision();
+      if (answer.revises) store.bumpDivisionRevision();
       recordAudit(store.books, {
         at: drawn().now,
         actor: personActor(person),
