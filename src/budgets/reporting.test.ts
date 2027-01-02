@@ -114,7 +114,7 @@ suite("the report", () => {
     all.store.deleteBefore(MONDAY + 50 * DAY, before.pruning(all.now));
     const made = report(all, FIRST + 98 * DAY, FIRST + 105 * DAY);
     const [epic] = made.epics;
-    assert.deepEqual([epic!["spent-usd"], epic!["variance-usd"], epic!["bet-status"], epic!["tasks-done"], epic!["duration-days"]], [400, -600, "over", 1, 101]);
+    assert.deepEqual([epic!["spent-usd"], epic!["variance-usd"], epic!["bet-status"], epic!["tasks-done"], epic!["duration-days"], epic!["active-days"]], [400, -600, "over", 1, 101, 1]);
     assert.equal(epic!["eta-days"], Math.ceil((1200 / 100) * 7));
     all.change((edit) => edit.close(checkout));
     const [closed] = report(all, FIRST + 98 * DAY, FIRST + 105 * DAY).epics;
@@ -182,6 +182,15 @@ suite("what is deleted", () => {
     const after = snapshots(all);
     assert.deepEqual(after.slice(0, 4), frozen);
     assert.deepEqual(after.slice(4).map(({ week_start: week, name, used }) => [(Number(week) - FIRST) / WEEK, name, used]), [[2, "Documents", 0], [2, "Unassigned", 31], [3, "Documents", 0], [3, "Unassigned", 41], [4, "Documents", 0], [4, "Unassigned", 0]]);
+    assert.deepEqual(
+      all.sql("SELECT (week_start - ?) / ? AS w, dimension, key, round(used_usd, 3) AS used, round(unassigned_usd, 3) AS unassigned, frozen FROM weekly_breakdown WHERE dimension = 'provider' ORDER BY 1", FIRST, WEEK),
+      [
+        { w: 0, dimension: "provider", key: "claude", used: 11, unassigned: 1, frozen: 1 },
+        { w: 1, dimension: "provider", key: "claude", used: 21, unassigned: 1, frozen: 1 },
+        { w: 2, dimension: "provider", key: "claude", used: 31, unassigned: 31, frozen: 0 },
+        { w: 3, dimension: "provider", key: "claude", used: 41, unassigned: 41, frozen: 0 },
+      ],
+    );
     const { weeks } = report(all, FIRST, FIRST + 5 * WEEK);
     assert.deepEqual(weeks.map(({ frozen: is, budgets }) => [is, budgets[0]!.budget.name]), [[false, "Documents"], [false, "Documents"], [false, "Documents"], [true, "Docs"], [true, "Docs"]]);
   });

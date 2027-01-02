@@ -2,7 +2,7 @@ import type { Seconds } from "../pools/types.ts";
 import { UNASSIGNED_BUDGET } from "../store/budget-tables.ts";
 import type { Books, Scheduled } from "../store/books.ts";
 import type { Store } from "../store/store.ts";
-import { CannotApply, Edit } from "./catalog.ts";
+import { CannotApply, Edit, living } from "./catalog.ts";
 import { ulid } from "./ids.ts";
 import { record } from "./recording.ts";
 import { tenth } from "./tenths.ts";
@@ -11,13 +11,14 @@ import { tenth } from "./tenths.ts";
 
 /** Sets a share for later in place of what was scheduled for the same time, or with `null` only takes that away. */
 export function schedule(books: Books, { budget, share, at, isSpared = false, changeSet }: Pick<Scheduled, "budget" | "at" | "changeSet"> & { readonly share: number | null; readonly isSpared?: boolean }): void {
-  const found = books.budget(budget);
+  const found = living(budget, (id) => books.budget(id));
   if (found === null) throw new CannotApply([`There is no budget ${budget}`], "unknown-budget");
   if (found.kind === "system" || found.parent !== null) throw new CannotApply([`The share of ${found.name} cannot be scheduled`]);
   if (found.status !== "active") throw new CannotApply([`${found.name} is closed`]);
-  const replaced = books.scheduled().filter((one) => one.budget === budget && one.at === at);
+  if (share !== null && (share < 0 || share > 100)) throw new CannotApply([`The share of ${found.name} must be between 0 and 100`]);
+  const replaced = books.scheduled().filter((one) => one.budget === found.id && one.at === at);
   for (const { id } of replaced) books.setScheduled(id, "cancelled", null);
-  if (share !== null) books.addScheduled({ id: `ss_${ulid(at)}`, budget, share: tenth(share), at, isSpared, changeSet });
+  if (share !== null) books.addScheduled({ id: `ss_${ulid(at)}`, budget: found.id, share: tenth(share), at, isSpared, changeSet });
   else if (replaced.length === 0) throw new CannotApply([`Nothing is scheduled for ${found.name} then`]);
 }
 
