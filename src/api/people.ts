@@ -201,7 +201,7 @@ export function peopleActions({ store, changes, changeSets, combining, standings
       const f = front();
       const byAttr = attributions(store);
       const paidByOverride = store.books.paidBy("override");
-      const allOverrides = presentOverrides(store.overrides(), standing, byAttr, store.threads(), paidByOverride, at);
+      const allOverrides = presentOverrides(store.overrides(), standing, byAttr, store.threads(), paidByOverride, at, store.removals());
       return openBudget(
         {
           store,
@@ -506,14 +506,26 @@ export function peopleActions({ store, changes, changeSets, combining, standings
     }: OverrideGrantPayload,
     person: Person,
   ): { readonly answer: OverrideGranted } {
-    const joined = store.workspaces();
-    if (!joined.some(({ id }) => id === workspace)) throw new Refused("not-found", "This environment has not joined Broam.");
     const { now: at, corrections } = drawn();
     const standing = current();
+    const byAttr = attributions(store);
+    const removals = store.removals();
+    const existing = store.overrides().find((o) => o.changeId === changeId) ?? null;
+    if (existing !== null) {
+      const known = store.thread(existing.workspace, existing.thread);
+      const byKey = new Map(known === undefined ? [] : [[`${existing.workspace}\n${existing.thread}`, known]]);
+      return {
+        answer: {
+          "undo-until": null,
+          override: overrideView(existing, standing, byAttr, byKey, store.books.paidBy("override"), at, removals),
+        },
+      };
+    }
+    const joined = store.workspaces();
+    if (!joined.some(({ id }) => id === workspace)) throw new Refused("not-found", "This environment has not joined Broam.");
     const f = front();
     const workspaceInfo = f.workspaces.find(({ id }) => id === workspace);
     const provider = providerForInstance(workspaceInfo, instance);
-    const byAttr = attributions(store);
     const heldWorkspaces = new Set(joined.filter((one) => one.held).map(({ id }) => id));
     const held = f.held.find(({ after }) => after.workspace === workspace && after.thread === thread);
     const decision = blockersOf(
@@ -591,7 +603,7 @@ export function peopleActions({ store, changes, changeSets, combining, standings
     const { now: at } = drawn();
     const known = store.thread(stored.workspace, stored.thread);
     const byKey = new Map(known === undefined ? [] : [[`${stored.workspace}\n${stored.thread}`, known]]);
-    if (overrideView(stored, standing, attributions(store), byKey, store.books.paidBy("override"), at).state !== "open") {
+    if (overrideView(stored, standing, attributions(store), byKey, store.books.paidBy("override"), at, store.removals()).state !== "open") {
       throw new Refused("not-found", "This override is no longer open.");
     }
     store.withdrawOverride(id, at);

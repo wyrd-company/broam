@@ -1,3 +1,4 @@
+import { removalOf } from "../allowances/overrides.ts";
 import { NEARLY } from "../budgets/payments.ts";
 import { Stand } from "../decisions/combined.ts";
 import { blockersOf, type BlockersFacts } from "../decisions/blockers.ts";
@@ -19,10 +20,13 @@ import type {
   TurnCheckPayload,
 } from "../interface/http-api.generated.ts";
 import { attributions, type Attributions } from "../labels/attribution.ts";
-import { fullNameOf, nameOf, type Corrections } from "../pools/limits.ts";
-import { DAY, type Limit, type Seconds } from "../pools/types.ts";
-import type { KnownThread, Store, StoredOverride } from "../store/store.ts";
-import { heldRunForView, isRemovedPress } from "../turns/question.ts";
+import { fullNameOf, kindOf, nameOf, type Corrections } from "../pools/limits.ts";
+import type { Pool } from "../pools/pools.ts";
+import { DAY, INTERVAL, WEEK, type Limit, type Seconds } from "../pools/types.ts";
+import { DRIVERS } from "../sources/sessions.ts";
+import type { KnownThread, Store, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
+import { askOfferOf } from "../turns/need.ts";
+import { heldRunForView, questionViewOf } from "../turns/question.ts";
 import type { HeldThread } from "../turns/turns.ts";
 import type { Question } from "../turns/types.ts";
 import type { KnownWorkspace } from "./environments.ts";
@@ -42,7 +46,7 @@ export const poolRefOf = (limit: Limit): PoolRef => ({
 });
 
 export function providerForInstance(workspace: KnownWorkspace | undefined, instance: string): KnownProvider | null {
-  return workspace?.drivers[instance] ?? workspace?.catalog?.find((one) => one.instance === instance)?.provider ?? null;
+  return workspace?.drivers[instance] ?? workspace?.catalog?.find((one) => one.instance === instance)?.provider ?? DRIVERS[instance]?.provider ?? null;
 }
 
 export const isHeldAutomation = (held: HeldThread | undefined): boolean =>
@@ -66,6 +70,7 @@ export function overrideView(
   threadsByKey: ReadonlyMap<string, KnownThread>,
   paidByOverride: ReadonlyMap<string, number>,
   now: Seconds,
+  removals: readonly WorkspaceRemoval[] = [],
 ): Override {
   const thread = threadsByKey.get(`${stored.workspace}\n${stored.thread}`);
   const resolved = by.of(stored.workspace, stored.thread);
@@ -73,8 +78,9 @@ export function overrideView(
   const usedUsd = paidByOverride.get(stored.id) ?? 0;
   const until = stored.expiresAt ?? stored.pools.reduce((min, p) => Math.min(min, p.until), stored.at + 7 * DAY);
   const amount: Amount = stored.amount === "no-limit" ? "no-limit" : amountUsd !== null ? { usd: cents(amountUsd) } : { "capacity-pct": stored.amount };
+  const isRemoved = removalOf(stored, removals) !== null;
   const state: Override["state"] =
-    stored.withdrawnAt !== null
+    stored.withdrawnAt !== null || isRemoved
       ? "withdrawn"
       : until <= now
         ? "expired"
@@ -104,54 +110,117 @@ export function presentOverrides(
   threads: readonly KnownThread[],
   paidByOverride: ReadonlyMap<string, number>,
   now: Seconds,
+  removals: readonly WorkspaceRemoval[] = [],
 ): Override[] {
   const byKey = new Map(threads.map((one) => [`${one.workspace}\n${one.id}`, one]));
   const cutoff = now - 7 * DAY;
   return overrides
+    .filter((one) => removalOf(one, removals) === null)
     .filter((one) => one.at >= cutoff || (one.expiresAt ?? 0) > now)
-    .map((one) => overrideView(one, standing, by, byKey, paidByOverride, now))
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+    .sort((a, b) => b.number - a.number)
+    .map((one) => overrideView(one, standing, by, byKey, paidByOverride, now, removals));
+}
+
+const ENOUGH_SMALL = 5;
+const WEEKS_BEFORE = 4;
+
+function workPerPercentOf(weekly: readonly Pool[]): number | null {
+  let max: number | null = null;
+  for (const pool of weekly) {
+    const wpp = pool.state?.present?.workPerPercent ?? null;
+    if (wpp !== null && wpp > 0) max = max === null ? wpp : Math.max(max, wpp);
+  }
+  return max;
+}
+
+function defaultWeeklyPools(store: Store, standing: Standing, front: Front, workspace: string, thread: string): Pool[] {
+  const known = store.thread(workspace, thread);
+  const ws = front.workspaces.find(({ id }) => id === workspace);
+  const provider = known?.model ? providerForInstance(ws, known.model.instance) : null;
+  return standing.measured.pools.filter((p) => kindOf(p.limit) === "weekly" && (provider === null || p.limit.provider === provider));
+}
+
+function minutesForEachUsd(standing: Standing, weekly: readonly Pool[], workspace: string, thread: string, now: Seconds): number | null {
+  const rates: number[] = [];
+  for (const pool of weekly) {
+    const wpp = pool.state?.present?.workPerPercent ?? null;
+    if (wpp === null || wpp <= 0) continue;
+    const intervals = new Set<Seconds>();
+    let usd = 0;
+    for (const charge of pool.charges) {
+      if (charge.interval < now - DAY) continue;
+      const who = standing.workOf(charge);
+      if (who.workspace !== workspace || who.thread !== thread) continue;
+      intervals.add(charge.interval);
+      usd += charge.work;
+    }
+    if (intervals.size > 0 && usd > NEARLY) rates.push((intervals.size * (INTERVAL / 60)) / usd);
+  }
+  return rates.length === 0 ? null : Math.max(1, Math.round(Math.min(...rates)));
+}
+
+function smallThreadsOf(standing: Standing, weekly: readonly Pool[], workspace: string, thread: string): number | null {
+  let lowest: number | null = null;
+  for (const pool of weekly) {
+    const present = pool.state?.present ?? null;
+    if (present === null || present.workPerPercent === null) continue;
+    const { workPerPercent, start, to } = present;
+    const threads = new Map<string, { work: number; latest: Seconds }>();
+    const add = (ws: string | null, th: string | null, work: number, latest: Seconds): void => {
+      if (ws === null || th === null) return;
+      const key = `${ws}\n${th}`;
+      const sum = threads.getOrInsertComputed(key, () => ({ work: 0, latest }));
+      sum.work += work;
+      sum.latest = Math.max(sum.latest, latest);
+    };
+    for (const past of pool.before().filter(({ end }) => end > start - WEEKS_BEFORE * WEEK && end <= to)) {
+      for (const one of past.works) {
+        const who = standing.workOf(one);
+        add(who.workspace, who.thread, one.work, one.interval);
+      }
+    }
+    for (const charge of pool.charges) {
+      const who = standing.workOf(charge);
+      add(who.workspace, who.thread, charge.work, charge.interval);
+    }
+    if (threads.has(`${workspace}\n${thread}`)) return null;
+    const finished = [...threads.values()].filter(({ latest }) => latest < to - DAY);
+    if (finished.length < ENOUGH_SMALL) continue;
+    const ratio = finished.filter(({ work }) => work / workPerPercent < 1).length / finished.length;
+    lowest = lowest === null ? ratio : Math.min(lowest, ratio);
+  }
+  return lowest === null ? null : Math.round(lowest * 10);
 }
 
 export function needOfThread(
   store: Store,
-  _standing: Standing,
+  standing: Standing,
   front: Front,
   workspace: string,
   thread: string,
+  weeklyPools?: readonly Pool[],
 ): { readonly need: Need | null; readonly isAsking: boolean } {
-  const latest = store.latestNeed(workspace, thread);
-  const qRow = questionOf(front, workspace, thread);
-  const removals = store.removals();
-  if (latest === null || isRemovedPress(latest, removals)) return { need: null, isAsking: false };
-  const isAsking = qRow !== null && qRow.number === latest.number && qRow.state === "asked";
-  if (isAsking) return { need: { state: "asking", since: time(latest.at) }, isAsking: true };
-  if (qRow !== null && qRow.number === latest.number && qRow.state === "owed" && latest.answeredAt === null) {
-    return { need: { state: "none" }, isAsking: false };
-  }
-  if (latest.answeredAt === null) return { need: null, isAsking: false };
-  if (latest.answer === null || latest.answer.kind === "none") return { need: { state: "none" }, isAsking: false };
-  if (latest.answer.kind === "requests") {
-    return {
-      need: {
-        state: "given",
-        "low-usd": cents(latest.answer.low),
-        "high-usd": cents(latest.answer.high),
-        what: latest.answer.what,
-        how: `${latest.answer.low}–${latest.answer.high} requests`,
-      },
-      isAsking: false,
-    };
-  }
-  const totalLow = latest.answer.tasks.reduce((s, t) => s + t.low, 0);
-  const totalHigh = latest.answer.tasks.reduce((s, t) => s + t.high, 0);
+  const weekly = weeklyPools ?? defaultWeeklyPools(store, standing, front, workspace, thread);
+  const qv = questionViewOf({
+    press: store.latestNeed(workspace, thread),
+    row: questionOf(front, workspace, thread),
+    removals: store.removals(),
+    weekly,
+    workOf: (charge) => standing.workOf(charge),
+    extraSamples: (pool) => store.threadRequests(workspace, thread, pool.limit.provider, pool.limit.account),
+  });
+  const isAsking = qv.phase === "asking";
+  if (qv.need === null) return { need: null, isAsking };
+  if (qv.need.state === "asking") return { need: { state: "asking", since: qv.need.since }, isAsking };
+  if (qv.need.state === "none") return { need: { state: "none" }, isAsking: false };
+  const wpp = workPerPercentOf(weekly) ?? 1;
   return {
     need: {
       state: "given",
-      "low-usd": cents(totalLow),
-      "high-usd": cents(totalHigh),
-      what: latest.answer.what,
-      how: `${latest.answer.tasks.length} tasks`,
+      "low-usd": cents(qv.need.low * wpp),
+      "high-usd": cents(qv.need.high * wpp),
+      what: qv.need.what,
+      how: qv.need.how,
     },
     isAsking: false,
   };
@@ -169,7 +238,7 @@ export interface CheckContext {
 function buildBlocked(
   context: CheckContext,
   decision: Decision,
-  { workspace, thread, need }: { readonly workspace: string; readonly thread: string; readonly need: Need | null },
+  { workspace, thread, need, weekly }: { readonly workspace: string; readonly thread: string; readonly need: Need | null; readonly weekly: readonly Pool[] },
   canAsk: boolean,
 ): Blocked {
   const { standing, store, now } = context;
@@ -192,7 +261,7 @@ function buildBlocked(
       amounts,
       "capacity-usd": centsOrNull(cap),
       "reserve-left-usd": centsOrNull(reserveUsd),
-      "minutes-for-each-usd": null,
+      "minutes-for-each-usd": minutesForEachUsd(standing, weekly, workspace, thread, now),
       "crosses-reservation":
         crosses === undefined
           ? null
@@ -207,13 +276,24 @@ function buildBlocked(
 
   let ask: AskOffer | null = null;
   if (canAsk && !isProviderLimit && !isOnlyNarrowed && need === null) {
-    const startedThreads = store.threads().filter((t) => t.workspace === workspace && t.parent === thread).length;
-    ask = {
-      "cost-usd": 0.5,
-      "worth-it": startedThreads > 0,
-      "used-usd": 0,
-      "started-threads": startedThreads,
-    };
+    const rawAsk = askOfferOf({
+      weekly,
+      workOf: (charge) => standing.workOf(charge),
+      workspace,
+      thread,
+      startedThreads: store.childCount(workspace, thread),
+      hasNeed: false,
+      extraSamples: (pool) => store.threadRequests(workspace, thread, pool.limit.provider, pool.limit.account),
+    });
+    if (rawAsk !== null) {
+      const wpp = workPerPercentOf(weekly) ?? 1;
+      ask = {
+        "cost-usd": cents(rawAsk.cost * wpp),
+        "worth-it": rawAsk["worth-it"],
+        "used-usd": cents(rawAsk.used * wpp),
+        "started-threads": rawAsk["started-threads"],
+      };
+    }
   }
 
   return {
@@ -222,7 +302,7 @@ function buildBlocked(
     override,
     ask,
     need,
-    "small-threads": null,
+    "small-threads": smallThreadsOf(standing, weekly, workspace, thread),
   };
 }
 
@@ -253,9 +333,17 @@ export function threadView(context: CheckContext, ref: ThreadRef): ThreadView | 
     ...(held === undefined ? {} : { start: { isAutomation: isHeldAutomation(held) } }),
   });
 
-  const { need, isAsking } = needOfThread(store, standing, front, ref.workspace, ref.thread);
-  const isHeldActive = held !== undefined && (decision.reasons.length > 0 || decision.overrides.length > 0);
-  const state: ThreadView["state"] = isAsking
+  const drawn = provider === null ? [] : drawnOn(standing, provider, modelChoice.model || null, corrections);
+  const measuredByPool = new Map(standing.measured.pools.map((p) => [p.id, p]));
+  const weeklyPools = drawn
+    .filter(({ kind }) => kind === "weekly")
+    .flatMap(({ id }) => {
+      const found = measuredByPool.get(id);
+      return found === undefined ? [] : [found];
+    });
+  const { need, isAsking } = needOfThread(store, standing, front, ref.workspace, ref.thread, weeklyPools);
+  const isHeldActive = held !== undefined && decision.reasons.length > 0;
+  const state: ThreadView["state"] = isAsking && decision.reasons.length > 0
     ? "answering"
     : isHeldActive
       ? "held"
@@ -264,7 +352,7 @@ export function threadView(context: CheckContext, ref: ThreadRef): ThreadView | 
         : "free";
   const heldRun =
     state === "held" || state === "answering"
-      ? heldRunForView(store.latestNeed(ref.workspace, ref.thread), questionOf(front, ref.workspace, ref.thread), waitRunOf(held), isHeldActive, store.removals())
+      ? heldRunForView(store.latestNeed(ref.workspace, ref.thread), questionOf(front, ref.workspace, ref.thread), presentWaitRunOf(front, ref.workspace, ref.thread, held), true, store.removals())
       : null;
   const running = front.running.some((r) => r.workspace === ref.workspace && r.thread === ref.thread);
 
@@ -278,8 +366,6 @@ export function threadView(context: CheckContext, ref: ThreadRef): ThreadView | 
     }
   }
 
-  const drawn = provider === null ? [] : drawnOn(standing, provider, modelChoice.model || null, corrections);
-  const measuredByPool = new Map(standing.measured.pools.map((p) => [p.id, p]));
   const states = drawn.flatMap((p) => {
     const m = measuredByPool.get(p.id)?.state;
     return m == null ? [] : [m];
@@ -295,6 +381,7 @@ export function threadView(context: CheckContext, ref: ThreadRef): ThreadView | 
     [known],
     paidByOverride,
     now,
+    store.removals(),
   );
   const continuedEntry = front.continued?.find((c) => c.workspace === ref.workspace && c.thread === ref.thread) ?? null;
   const release = releaseOf(front.going.releases ?? [], standing, drawn);
@@ -307,7 +394,7 @@ export function threadView(context: CheckContext, ref: ThreadRef): ThreadView | 
     state,
     "held-run": heldRun,
     running,
-    blocked: state === "free" ? null : buildBlocked(context, decision, { workspace: ref.workspace, thread: ref.thread, need }, sessions.size > 0),
+    blocked: decision.reasons.length === 0 ? null : buildBlocked(context, decision, { workspace: ref.workspace, thread: ref.thread, need, weekly: weeklyPools }, state === "held"),
     "spent-7d-usd": cents(spent7d),
     "spent-usd": cents(spent90d),
     estimated,
@@ -349,10 +436,16 @@ export function turnCheckView(context: CheckContext, payload: TurnCheckPayload):
   });
   const estimated = states.some((s) => s.estimated);
   const readAt = states.length === 0 ? null : states.reduce<Seconds | null>((min, s) => (s.readAt === null ? min : min === null ? s.readAt : Math.min(min, s.readAt)), null);
-  const { need } = needOfThread(store, standing, front, workspace, thread);
+  const weeklyPools = drawn
+    .filter(({ kind }) => kind === "weekly")
+    .flatMap(({ id }) => {
+      const found = measuredByPool.get(id);
+      return found === undefined ? [] : [found];
+    });
+  const { need } = needOfThread(store, standing, front, workspace, thread, weeklyPools);
   return {
     caller,
-    blocked: decision.reasons.length === 0 ? null : buildBlocked(context, decision, { workspace, thread, need }, true),
+    blocked: decision.reasons.length === 0 ? null : buildBlocked(context, decision, { workspace, thread, need, weekly: weeklyPools }, true),
     estimated,
     "read-at": timeOrNull(readAt),
   };
