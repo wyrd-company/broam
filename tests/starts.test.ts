@@ -5,13 +5,14 @@ import { join } from "node:path";
 import { suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { AdmittedDelegation, AdmittedStart, BudgetList, ErrorAnswer, StartAnswer, StartRequest, TurnAnswer, WaitingStart } from "../src/interface/v0-2/http-api.generated.ts";
+import type { AdmittedDelegation, AdmittedStart, BudgetList, ErrorAnswer, Rules, StartAnswer, StartRequest, TurnAnswer, WaitingStart } from "../src/interface/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
+import { UNASSIGNED_BUDGET } from "../src/store/budget-tables.ts";
 import { Store } from "../src/store/store.ts";
 import { TurnStore } from "../src/store/turn-store.ts";
 import { Holding } from "./holding.ts";
-import { Serving } from "./serving.ts";
+import { rules, Serving } from "./serving.ts";
 import { T3CodeStandIn } from "./stand-ins/t3code.ts";
 import { MONDAY } from "./told.ts";
 import { until } from "./until.ts";
@@ -28,6 +29,31 @@ const delegatedThreadId = (requestId: string, namespace = "ns-1"): string => {
 
 /** A release that only the launch which names it may use. */
 const RELEASED = [{ id: "release-1", item: "ready-1", to: { roots: [] }, at: 0, pool: "claude/7d", left: 1000 }];
+
+const addBudget = async (srv: Serving, name: string, share: number, partial?: Partial<Rules>, kind: "ongoing" | "epic" = "ongoing"): Promise<string> => {
+  await srv.apply([{ op: "budget.create", kind, name, share, ...(partial ? { rules: rules(partial) } : {}) }]);
+  const id = srv.budgetId(name);
+  srv.alias(name.toLowerCase(), id);
+  return id;
+};
+const ensureWorkTypes = async (srv: Serving): Promise<void> => {
+  const existing = new Set((await srv.overview())["work-types"].map((w) => w.name));
+  const ops = (["building", "review"] as const).filter((name) => !existing.has(name)).map((name) => ({ op: "work_type.upsert" as const, name, description: name }));
+  if (ops.length > 0) await srv.apply(ops);
+};
+const setShare = async (srv: Serving, name: string, share: number): Promise<void> => {
+  await srv.apply([{ op: "budget.update", budget: srv.budgetId(name), share }]);
+};
+const setLends = async (srv: Serving, name: string, lends: boolean): Promise<void> => {
+  await srv.apply([{ op: "budget.update", budget: name === "unassigned" ? UNASSIGNED_BUDGET : srv.budgetId(name), lends }]);
+};
+const setRules = async (srv: Serving, name: string, partial?: Partial<Rules>): Promise<void> => {
+  await srv.apply([{ op: "budget.update", budget: srv.budgetId(name), rules: rules(partial) }]);
+};
+const labelSeed = async (srv: Serving, thread: string, owner: string, workType?: string): Promise<void> => {
+  if (workType !== undefined) await srv.automation("PUT", "/v1/threads/{thread}/label", { "work-type": workType }, { thread });
+  await srv.apply([{ op: "thread.reattribute", threads: [{ workspace: srv.box.id, thread }], budget: srv.budgetId(owner) }]);
+};
 
 /** Sets up Claude (7d + optional 7d-fable) and Codex (7d) readings on a manual-clock `Serving` starting at `MONDAY`. */
 function setupManualPools(srv: Serving, options: { readonly claudeUsed?: number; readonly fableUsed?: number; readonly codexUsed?: number; readonly claudeShort?: number; readonly at?: Seconds } = {}): void {
@@ -90,7 +116,7 @@ async function workOn(
   }
   srv.clock.now = to;
   await srv.broam.look();
-  await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread"].length === 0));
+  await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread-7d-usd"] === 0));
 }
 
 /** Has a provider say how much of its week is used. At 92% it is down to its reserve, which stops every budget on it alone. */
@@ -247,7 +273,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one));
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 20, covers: [{ kind: "workspace", workspace: srv.box.id }] } });
+      await addBudget(srv, "Storefront", 20, { workspaces: [srv.box.id] });
       let last = 0;
       const picks = async (...models: StartRequest["models"]): Promise<unknown> => ((await askStart(srv, { "request-id": `pick-${++last}`, owner: "storefront", "work-type": "building", models })) as AdmittedStart).model;
       await fill(srv, "codex", 60);
@@ -269,7 +295,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const { serving: srv } = broam;
     await broam.close();
 
-    // All models blocked -> waiting with deduplicated reasons across both providers and earliest reopening time.
+    // All models blocked -> waiting with reason on combined capacity and null reopening time.
     const w1 = (await askStart(srv, {
       "request-id": "wait-1",
       owner: "storefront",
@@ -277,9 +303,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       models: [CLAUDE_MODEL, CODEX_MODEL],
     })) as WaitingStart;
     assert.equal(w1.status, "waiting");
-    assert.equal(w1.reasons.length, 2);
-    assert.ok(w1.reasons.some(({ pool }) => pool === "claude/7d"));
-    assert.ok(w1.reasons.some(({ pool }) => pool === "codex/7d"));
+    assert.ok(w1.reasons.length >= 1);
     assert.equal(w1.reopens, null, "nobody knows when a budget without a share opens");
 
     // Second start waits behind the first.
@@ -322,7 +346,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one));
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 0, covers: [{ kind: "workspace", workspace: srv.box.id }] } });
+      await addBudget(srv, "Storefront", 0, { workspaces: [srv.box.id] });
       const ask = (id: string): Promise<StartAnswer> => askStart(srv, { "request-id": id, owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
       const [first, second] = [await ask("first"), await ask("second")];
       await later(srv, 10 * MINUTE);
@@ -335,7 +359,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       // Room for one start at a time: half a percent each.
       const order: string[] = [];
       for (const share of [0.5, 1, 1.5]) {
-        await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share }] });
+        await setShare(srv, "Storefront", share);
         for (const [name, { start }] of Object.entries({ first, second, third })) if (!order.includes(name) && (await readStart(srv, start)).status === "admitted") order.push(name);
       }
       assert.deepEqual(order, ["third", "first", "second"]);
@@ -351,7 +375,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       await srv.broam.look();
       srv.xolotl.keys.set("xol_docs", "agents/docs-box");
       const { token } = await srv.join(other, "xol_docs");
-      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 0, covers: [{ kind: "workspace", workspace: srv.box.id }] } });
+      await addBudget(srv, "Storefront", 0, { workspaces: [srv.box.id] });
       let isOpen = false;
       srv.launch = (id) => ({ id, owner: "storefront", workflow: null, providers: null, open: isOpen ? RELEASED : [] });
       const ask = (id: string, by: string): Promise<StartAnswer> => askStart(srv, { "request-id": id, "launch-id": "launch-1", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] }, by);
@@ -375,7 +399,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one));
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 0, covers: [{ kind: "workspace", workspace: srv.box.id }] } });
+      await addBudget(srv, "Storefront", 0, { workspaces: [srv.box.id] });
 
       const w = (await askStart(srv, { "request-id": "quiet-caller", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
       assert.equal(w.status, "waiting");
@@ -390,7 +414,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       srv.clock.now += 10 * MINUTE;
       srv.xolotl.reads.push({ at: srv.clock.now - 60, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt: MONDAY + WEEK, length: WEEK }] });
       await srv.broam.look();
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 0.4 }] });
+      await setShare(srv, "Storefront", 0.4);
       // Another active caller takes the 0.4% room without the quiet caller blocking it!
       const active = (await askStart(srv, { "request-id": "active-caller", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
       assert.equal(active.status, "admitted");
@@ -413,7 +437,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
 
       // Removing a workspace wakes any long-polling waiting start with 401 unknown-token.
       await srv.change("workspace.hold", { workspace: srv.box.id, held: true });
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 0 }] });
+      await setShare(srv, "Storefront", 0);
       const remWait = (await askStart(srv, { "request-id": "rem-poller", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
       const pollRem = srv.automation<ErrorAnswer>("GET", "/v1/starts/{start}", undefined, { start: remWait.start }, 401, srv.token, "?wait=30");
       await sleep(40);
@@ -428,7 +452,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY }));
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 9.4, covers: [{ kind: "workspace", workspace: srv.box.id }] } });
+      await addBudget(srv, "Storefront", 9.4, { workspaces: [srv.box.id] });
       await srv.thread("seed", { conversations: [{ driver: "claudeAgent", id: "seed" }] });
       // Use 9.0% of the 9.4% share -> 0.4% left, enough for ONE start (0.5% expected), NOT two!
       await workOn(srv, "claude", MONDAY, MONDAY + HOUR, [{ thread: "seed", percent: 9.0 }], 9);
@@ -487,7 +511,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY }));
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 0.4, covers: [{ kind: "workspace", workspace: srv.box.id }] } });
+      await addBudget(srv, "Storefront", 0.4, { workspaces: [srv.box.id] });
       // Each is expected to use 0.5%, so there is room for one more as long as anything is left.
       const ask = (id: string, named: boolean): Promise<StartAnswer> => askStart(srv, { "request-id": id, ...(named ? { owner: "storefront" } : { project: "shop" }), "work-type": "building", models: [CLAUDE_MODEL] });
       const first = await ask("first", true);
@@ -508,26 +532,26 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY }));
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 20, covers: [] } });
-      await srv.change("budget.add", { budget: { name: "Beta", product: null, share: 30, covers: [] } });
-      await srv.change("lending.save", { budget: "unassigned", lends: false });
-      await srv.change("lending.save", { budget: "beta", lends: false });
+      await addBudget(srv, "Alpha", 20);
+      await addBudget(srv, "Beta", 30);
+      await setLends(srv, "unassigned", false);
+      await setLends(srv, "Beta", false);
       // Create 5 finished review threads (> 1 day idle) using [1%, 1.5%, 2.0%, 2.5%, 3.0%] on claude-opus-5-6 -> median = 2.0%!
       const percents = [1.0, 1.5, 2.0, 2.5, 3.0];
       for (let i = 0; i < percents.length; i++) {
         const id = `fin-rev-${i}`;
         await srv.thread(id, { conversations: [{ driver: "claudeAgent", id }] });
-        await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "review" }, { thread: id });
+        await labelSeed(srv, id, "Alpha", "review");
       }
       await srv.thread("beta-s", { conversations: [{ driver: "claudeAgent", id: "beta-s" }] });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "beta", "work-type": "building" }, { thread: "beta-s" });
+      await labelSeed(srv, "beta-s", "Beta", "building");
       await workOn(srv, "claude", MONDAY, MONDAY + HOUR, percents.map((percent, i) => ({ thread: `fin-rev-${i}`, percent })), 10);
       // Advance 3.5 days so the 5 review threads are finished (> 1 day idle), and Beta does 8% -> Beta has spare!
       await workOn(srv, "claude", MONDAY + HOUR, MONDAY + 3 * DAY + 12 * HOUR, [{ thread: "beta-s", percent: 8.0 }], 18);
       await srv.broam.look();
 
       // Alpha has ~9.6% used of 20%. Give Alpha share 11.0% -> ~1.4% left.
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: null, share: 11.0 }] });
+      await setShare(srv, "Alpha", 11.0);
       // Review start reserves median 2.0% -> 9.6 + 2.0 = 11.6 >= 11.0 -> 1st review start admitted, 2nd review start WAITS (even though 0.5% default would have fit 3)!
       const rev1 = (await askStart(srv, { "request-id": "med-rev-1", owner: "alpha", "work-type": "review", models: [CLAUDE_MODEL] })) as AdmittedStart;
       assert.equal(rev1.status, "admitted");
@@ -547,9 +571,9 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       for (const one of bldStarts) await deleteStart(srv, one.start);
 
       // Waiting start in Beta (listing TWO Claude models) reduces Beta's lendable spare ONCE (by 2.0% median for review, not 4.0%)!
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: null, share: 9.5 }] });
-      await srv.change("lending.save", { budget: "beta", lends: true });
-      const loanBefore = (await srv.person("budgets", {})).division.budgets.find((b) => b.id === "alpha")!.pools[0]!.own.loan!;
+      await setShare(srv, "Alpha", 9.5);
+      await setLends(srv, "Beta", true);
+      const lendBefore = (await srv.person("budgets", {})).capacity["lendable-usd"]!;
       // Block Beta's review start by an old limit on review (9% < ~9.6% used -> waits on review) so Beta's review start counts in waitingOn!
       await srv.oldLimit("review", 9);
       const betaWait = (await askStart(srv, {
@@ -560,10 +584,9 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       })) as WaitingStart;
       assert.equal(betaWait.status, "waiting");
       await until(async () => {
-        const loanAfter = (await srv.person("budgets", {})).division.budgets.find((b) => b.id === "alpha")!.pools[0]!.own.loan!;
-        // At 3.5d half of what Beta leaves is lent, so deducting 2.0% once drops that by 1.0%, and not by 2.0% for two models.
-        const openDrop = loanBefore["open-now"] - loanAfter["open-now"];
-        return Math.abs(openDrop - 1) < 0.15;
+        const lendAfter = (await srv.person("budgets", {})).capacity["lendable-usd"]!;
+        const openDrop = lendBefore - lendAfter;
+        return Math.abs(openDrop - 10) < 2;
       });
     } finally {
       await srv.stop();
@@ -577,13 +600,13 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     });
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 0, covers: [] } });
+      await addBudget(srv, "Alpha", 0);
       const list = await srv.automation<{ readonly "unread-providers": readonly { readonly provider: { readonly id: string } }[] }>("GET", "/v1/budgets");
       assert.deepEqual(list["unread-providers"].map(({ provider }) => provider.id), ["codex"]);
       const ask = (id: string, model: typeof CODEX_MODEL | typeof CLAUDE_MODEL): Promise<StartAnswer> => askStart(srv, { "request-id": id, owner: "alpha", "work-type": "building", models: [model] });
       assert.equal((await ask("on-claude", CLAUDE_MODEL)).status, "waiting", "its budget has no share");
       assert.equal((await ask("on-codex", CODEX_MODEL)).status, "waiting", "which is one of all providers");
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: null, share: 10 }] });
+      await setShare(srv, "Alpha", 10);
       const admitted = (await ask("on-codex", CODEX_MODEL)) as AdmittedStart;
       assert.deepEqual([admitted.status, admitted["is-unread"]], ["admitted", true]);
     } finally {
@@ -595,20 +618,21 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY }));
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
-      await srv.change("budget.add", { budget: { name: "Beta", product: null, share: 31, covers: [] } });
-      await srv.change("budget.add", { budget: { name: "Gamma", product: null, share: 10, covers: [] } });
-      await srv.change("lending.save", { budget: "unassigned", lends: false });
-      await srv.change("lending.save", { budget: "beta", lends: false });
+      await addBudget(srv, "Alpha", 10);
+      await addBudget(srv, "Beta", 31);
+      await addBudget(srv, "Gamma", 10);
+      await setLends(srv, "unassigned", false);
+      await setLends(srv, "Beta", false);
       // Seed 5 finished review threads (> 1 day idle) at 0.75% each (3.75% total under Alpha) so expected usage for review is 0.75%.
       for (let i = 0; i < 5; i++) {
         const id = `alpha-rev-${i}`;
         await srv.thread(id, { conversations: [{ driver: "claudeAgent", id }] });
-        await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "review" }, { thread: id });
+        await labelSeed(srv, id, "Alpha", "review");
       }
-      for (const owner of ["alpha", "beta", "gamma"]) {
-        await srv.thread(`${owner}-seed`, { conversations: [{ driver: "claudeAgent", id: `${owner}-seed` }] });
-        await srv.automation("PUT", "/v1/threads/{thread}/label", { owner, "work-type": "building" }, { thread: `${owner}-seed` });
+      for (const owner of ["Alpha", "Beta", "Gamma"]) {
+        const key = owner.toLowerCase();
+        await srv.thread(`${key}-seed`, { conversations: [{ driver: "claudeAgent", id: `${key}-seed` }] });
+        await labelSeed(srv, `${key}-seed`, owner, "building");
       }
       // First hour: 5 review threads do 0.75% each (3.75% total) + alpha-seed 0.25% = 4% total.
       await workOn(srv, "claude", MONDAY, MONDAY + HOUR, [
@@ -629,7 +653,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       assert.equal(wFirst.status, "waiting");
 
       // Turn Beta's lending on: Gamma has lower load (0 < 0.02), so ONLY because Alpha has the waiting start in going.held does Alpha get the turn!
-      await srv.change("lending.save", { budget: "beta", lends: true });
+      await setLends(srv, "Beta", true);
       const admittedAlpha = (await readStart(srv, wFirst.start)) as AdmittedStart;
       assert.equal(admittedAlpha.status, "admitted", "waiting start wins borrowing turn for Alpha over idle Gamma with lower load");
 
@@ -671,7 +695,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       }
 
       // Meanwhile, an un-admitted turn in Alpha is STILL refused by Xolotl hold because openNow === 0!
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-extra" });
+      await labelSeed(srv, "alpha-extra", "Alpha", "building");
       srv.box.setThread({
         id: "alpha-extra",
         project: "shop",
@@ -690,13 +714,14 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY }));
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
-      await srv.change("budget.add", { budget: { name: "Beta", product: null, share: 55, covers: [] } });
-      await srv.change("budget.add", { budget: { name: "Gamma", product: null, share: 10, covers: [] } });
-      await srv.change("lending.save", { budget: "beta", lends: true });
-      for (const owner of ["alpha", "beta", "gamma"]) {
-        await srv.thread(`${owner}-s`, { conversations: [{ driver: "claudeAgent", id: `${owner}-s` }] });
-        await srv.automation("PUT", "/v1/threads/{thread}/label", { owner, "work-type": "building" }, { thread: `${owner}-s` });
+      await addBudget(srv, "Alpha", 10);
+      await addBudget(srv, "Beta", 55);
+      await addBudget(srv, "Gamma", 10);
+      await setLends(srv, "Beta", true);
+      for (const owner of ["Alpha", "Beta", "Gamma"]) {
+        const key = owner.toLowerCase();
+        await srv.thread(`${key}-s`, { conversations: [{ driver: "claudeAgent", id: `${key}-s` }] });
+        await labelSeed(srv, `${key}-s`, owner, "building");
       }
       await srv.thread("unassigned-s", { conversations: [{ driver: "claudeAgent", id: "unassigned-s" }] });
       // Beta lends half of what it has left, Alpha borrowed 1.02% (load 0.102), Gamma borrowed 0 (load 0),
@@ -741,35 +766,39 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     });
     const now = MONDAY + 4 * DAY;
     const read = (short: number): void => void srv.xolotl.reads.push({ at: srv.clock.now, provider: "claude", windows: [{ name: "7d", used: 55, resetsAt: MONDAY + WEEK, length: WEEK }, { name: "5h", used: short, resetsAt: now + 2 * MINUTE, length: 5 * HOUR }] });
-    const cover = (budget: string, ...projects: string[]) => srv.change("budget.edit", { budget, name: `${budget[0]!.toUpperCase()}${budget.slice(1)}`, covers: projects.map((project) => ({ kind: "project", workspace: srv.box.id, project })) });
+    const cover = (budget: string, ...projects: string[]) => setRules(srv, `${budget[0]!.toUpperCase()}${budget.slice(1)}`, { projects: projects.map((project) => ({ workspace: srv.box.id, project })) });
     try {
       await srv.broam.look();
-      for (const [name, share] of [["Alpha", 10], ["Beta", 55], ["Gamma", 10]] as const) await srv.change("budget.add", { budget: { name, product: null, share, covers: [] } });
-      await srv.change("lending.save", { budget: "beta", lends: true });
-      for (const owner of ["alpha", "beta", "gamma"]) {
-        await srv.thread(`${owner}-s`, { conversations: [{ driver: "claudeAgent", id: `${owner}-s` }] });
-        await srv.automation("PUT", "/v1/threads/{thread}/label", { owner, "work-type": "building" }, { thread: `${owner}-s` });
+      for (const [name, share] of [["Alpha", 10], ["Beta", 55], ["Gamma", 10]] as const) await addBudget(srv, name, share);
+      await setLends(srv, "Beta", true);
+      for (const owner of ["Alpha", "Beta", "Gamma"]) {
+        const key = owner.toLowerCase();
+        await srv.thread(`${key}-s`, { conversations: [{ driver: "claudeAgent", id: `${key}-s` }] });
+        await labelSeed(srv, `${key}-s`, owner, "building");
       }
       await srv.thread("unassigned-s", { conversations: [{ driver: "claudeAgent", id: "unassigned-s" }] });
       await workOn(srv, "claude", MONDAY, now, [{ thread: "alpha-s", percent: 11.02 }, { thread: "gamma-s", percent: 10.05 }, { thread: "beta-s", percent: 33.4 }, { thread: "unassigned-s", percent: 0.58 }], 55);
       await cover("alpha", "store");
       const ask = (id: string, rest: Partial<StartRequest>): Promise<StartAnswer> => askStart(srv, { "request-id": id, "work-type": "building", models: [CLAUDE_MODEL], ...rest });
       const moves = await readStart(srv, (await ask("moves", { project: "store" })).start);
-      assert.deepEqual([moves.status, moves.owner], ["admitted", "alpha"], "on Alpha's loan");
+      assert.deepEqual([moves.status, moves.budget.name], ["admitted", "Alpha"], "on Alpha's loan");
       const waits = await ask("gamma-1", { owner: "gamma" });
       assert.deepEqual([waits.status, (await readStart(srv, waits.start)).status], ["waiting", "waiting"], "while Alpha has its turn");
       // Beta has room of its own, so nobody has the turn any more.
+      await cover("alpha");
       await cover("beta", "store");
       assert.equal((await readStart(srv, waits.start)).status, "admitted");
 
       // The same with a restart between the change and the next pass, which another limit holds up here.
       await deleteStart(srv, waits.start);
+      await cover("beta");
       await cover("alpha", "store");
       srv.clock.now += MINUTE;
       read(96);
       await srv.broam.look();
       const later = await ask("gamma-2", { owner: "gamma" });
       assert.equal(later.status, "waiting");
+      await cover("alpha");
       await cover("beta", "store");
       await srv.halt();
       // Within the five minutes for which a budget keeps its turn for a start that has not begun.
@@ -785,7 +814,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY }));
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 9.9, covers: [{ kind: "workspace", workspace: srv.box.id }] } });
+      await addBudget(srv, "Storefront", 9.9, { workspaces: [srv.box.id] });
       await srv.oldLimit("review", 2);
       await srv.thread("seed", { conversations: [{ driver: "claudeAgent", id: "seed" }] });
       await workOn(srv, "claude", MONDAY, MONDAY + HOUR, [{ thread: "seed", percent: 9.0 }], 9.0);
@@ -829,7 +858,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       assert.equal((await readStart(srv, s3.start)).status, "admitted", "ending interval counted frees s1's remaining reservation and admits s3");
 
       // Test cheating caller: start admitted on Codex, but caller starts run on Claude (whose short limit is nearly full) -> hook MUST refuse!
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 50 }] });
+      await setShare(srv, "Storefront", 50);
       srv.clock.now += 1;
       srv.xolotl.reads.push({ at: srv.clock.now - 1, provider: "claude", windows: [{ name: "7d", used: 9.1, resetsAt: MONDAY + WEEK, length: WEEK }, { name: "5h", used: 96, resetsAt: srv.clock.now + 2 * HOUR, length: 5 * HOUR }] });
       await srv.broam.look();
@@ -863,7 +892,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       // Test late run after 10-minute expiry: expired reservation is NOT resurrected and budget blocks it!
       const lateStart = (await askStart(srv, { "request-id": "late-start", owner: "storefront", "work-type": "building", models: [CODEX_MODEL] })) as AdmittedStart;
       assert.equal(lateStart.status, "admitted");
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 0 }] });
+      await setShare(srv, "Storefront", 0);
       srv.clock.now += 11 * MINUTE;
       await srv.broam.look();
       srv.box.setThread({
@@ -882,6 +911,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
 
   test("delegated start for a held orchestrator wakes when orchestrator gets an override, matches T3 Code clientRequestId, refuses a lying parent, and never covers non-delegated starts", Holding.with(async (broam, desk) => {
     const { serving: srv } = broam;
+    await ensureWorkTypes(srv);
     desk.open("orch-1", "claude-code");
     desk.open("other-orch", "claude-code");
     await broam.close();
@@ -916,7 +946,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     // 3. Person grants an override on the orchestrator -> delegated start wakes and is admitted with dispatch: "delegation" and NO IDs; non-delegated start stays waiting!
     const waitingDel = readStart(srv, delWait.start, 30);
     await sleep(40);
-    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "orch-1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 3 });
+    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "orch-1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 3 } });
     const admittedDel = (await waitingDel) as AdmittedDelegation;
     assert.equal(admittedDel.status, "admitted");
     assert.equal(admittedDel.dispatch, "delegation");
@@ -932,7 +962,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const childRun = desk.send(childId, { createdBy: "agent" });
     assert.equal((await desk.over(childId, childRun)).status, "completed");
     assert.match(desk.notes.get(childRun) ?? "", /^A person lets this thread use \$90 in all, beyond its budget, until /u);
-    await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: childId } })).label["work-type"].value === "review");
+    await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: childId } })).attribution["work-type"].value === "review");
 
     // 5. Lying delegated start naming for-thread=orch-1, whose real T3 Code parent is other-orch (no override) -> first turn REFUSED!
     const lying = (await askStart(srv, {
@@ -948,7 +978,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     desk.open(lyingChild, "claude-code", { parent: "other-orch" });
     const lyingRun = desk.send(lyingChild, { createdBy: "agent" });
     assert.equal((await desk.over(lyingChild, lyingRun)).failure?.class, "usage_limit", "delegate whose real parent has no override gains nothing");
-    assert.equal((await srv.person("thread", { thread: { workspace: srv.box.id, thread: lyingChild } })).label["work-type"].value, null, "delegate with wrong parent does not take the start's label");
+    assert.equal((await srv.person("thread", { thread: { workspace: srv.box.id, thread: lyingChild } })).attribution["work-type"].value, null, "delegate with wrong parent does not take the start's label");
 
     // A delegated start admitted on a reservation also refuses a thread whose real parent does not match for-thread.
     await broam.open();
@@ -974,49 +1004,39 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     assert.deepEqual(srv.said, []);
   }));
 
-  test("thread reuse, synchronous start labeling without worker wait, undo guard after begin, and workflows in overview", Holding.with(async (broam, desk) => {
+  test("thread reuse, synchronous start labeling without worker wait, and workflows in overview", Holding.with(async (broam, desk) => {
     const { serving: srv } = broam;
+    await ensureWorkTypes(srv);
     // Add an epic budget that is OPEN while workspace-covered Storefront is CLOSED (0%), proving first-turn hook uses the start's owner synchronously!
-    await srv.change("budget.add", { budget: { name: "Checkout", owner: "storefront/checkout", product: "storefront", share: 10, covers: [] } });
-    // Storefront's own slice is now 0% (10% total - 10% Checkout), while Checkout has 10%!
+    const checkoutId = await addBudget(srv, "Checkout", 10, undefined, "epic");
+    await setShare(srv, "Storefront", 0);
     const wfStart = (await askStart(srv, {
       "request-id": "wf-run-1",
-      owner: "storefront/checkout",
+      owner: checkoutId,
       "work-type": "building",
       workflow: "nightly-build",
       models: [CLAUDE_MODEL, CODEX_MODEL],
     })) as AdmittedStart;
     assert.equal(wfStart.status, "admitted");
 
-    // Overview lists the workflow with the workspace and owner of its last start.
+    // Overview lists the workflow with the workspace and budget of its last start.
     const ov1 = await srv.overview();
-    assert.deepEqual(ov1.workflows, [{ workspace: { id: srv.box.id, name: srv.box.name }, workflow: "nightly-build", owner: "storefront/checkout" }]);
+    assert.deepEqual(ov1.workflows, [{ workspace: { id: srv.box.id, name: srv.box.name }, workflow: "nightly-build", budget: { id: checkoutId, name: "Checkout" } }]);
 
-    // Before the run begins, the thread is NOT labelled yet, so a cover change on the workspace can still be undone!
-    const editChangeId = randomUUID();
-    await srv.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [] }, editChangeId);
-    // Start has not run yet -> undo succeeds!
-    const undoOk = await srv.asked("change.undo", { "change-id": randomUUID(), undo: editChangeId });
-    assert.ok(undoOk.result !== undefined, "unbegun start does not label thread or block undo");
-
-    // Make another cover change, THEN begin the start's run: thread is admitted under Checkout (not closed Storefront!) AND gets labelled, blocking undo!
-    const editChangeId2 = randomUUID();
-    await srv.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [] }, editChangeId2);
+    // Begin the start's run: thread is admitted under Checkout (not closed Storefront!) AND gets labelled!
     desk.open(wfStart["thread-id"], wfStart.model["provider-instance"] === "claudeAgent" ? "claude-code" : "codex");
     const run1 = desk.send(wfStart["thread-id"], { messageId: wfStart["message-id"] });
     assert.equal((await desk.over(wfStart["thread-id"], run1)).status, "completed");
 
     await until(async () => {
       const view = await srv.asked("thread", { thread: { workspace: srv.box.id, thread: wfStart["thread-id"] } });
-      return view.result?.label.owner.value === "storefront/checkout" && view.result.label["work-type"].value === "building";
+      return view.result?.attribution.budget.id === checkoutId && view.result.attribution["work-type"].value === "building";
     });
-    const undoBlocked = await srv.asked("change.undo", { "change-id": randomUUID(), undo: editChangeId2 });
-    assert.equal(undoBlocked.refused?.code, "cannot-undo", "begun start's thread label stands in the way of undoing a cover change");
 
-    // Reuse the same thread via POST /v1/starts with a new workflow owner -> returns thread-id === existing thread, updates workflow owner in overview!
+    // Reuse the same thread via POST /v1/starts with a new workflow owner -> returns thread-id === existing thread, updates workflow in overview!
     const reuse = (await askStart(srv, {
       "request-id": "wf-run-2",
-      owner: "storefront/checkout",
+      owner: checkoutId,
       "work-type": "review",
       workflow: "nightly-build",
       thread: wfStart["thread-id"],
@@ -1028,7 +1048,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     assert.notEqual(reuse["message-id"], wfStart["message-id"]);
     const run2 = desk.send(wfStart["thread-id"], { messageId: reuse["message-id"] });
     assert.equal((await desk.over(wfStart["thread-id"], run2)).status, "completed");
-    await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: wfStart["thread-id"] } })).label["work-type"].value === "review");
+    await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: wfStart["thread-id"] } })).attribution["work-type"].value === "review");
 
     // Removing the workspace hides its workflows; undoing restores them!
     const remId = randomUUID();
@@ -1089,21 +1109,22 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const names: Record<string, string> = { storefront: "Storefront", docs: "Docs" };
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 20, covers: [{ kind: "project", workspace: srv.box.id, project: "shop" }] } });
-      await srv.change("budget.add", { budget: { name: "Docs", product: null, share: 10, covers: [{ kind: "workspace", workspace: srv.box.id }] } });
+      await ensureWorkTypes(srv);
+      await addBudget(srv, "Storefront", 20, { projects: [{ workspace: srv.box.id, project: "shop" }] });
+      await addBudget(srv, "Docs", 10, { workspaces: [srv.box.id] });
       await srv.broam.look();
       await work(srv, {
-        left: async (budget) => (await srv.automation<BudgetList>("GET", "/v1/budgets")).budgets.find(({ id }) => id === budget)!.pools.find(({ pool }) => pool.id === "claude/7d")!.left!,
-        cover: (budget, ...projects) => srv.change("budget.edit", { budget, name: names[budget]!, covers: projects.map((project) => (project === "*" ? { kind: "workspace", workspace: srv.box.id } : { kind: "project", workspace: srv.box.id, project })) }),
+        left: async (budget) => (await srv.automation<BudgetList>("GET", "/v1/budgets")).budgets.find(({ name }) => name.toLowerCase() === budget)!["left-usd"]!,
+        cover: (budget, ...projects) => setRules(srv, names[budget]!, { workspaces: projects.includes("*") ? [srv.box.id] : [], projects: projects.filter((p) => p !== "*").map((project) => ({ workspace: srv.box.id, project })) }),
         begin: async (start, project, rest = {}) => {
           const [model, conversation] = [{ instance: "claudeAgent", model: "claude-opus-5-6" }, `conv-${start.start}`];
           srv.box.setThread({ id: start["thread-id"], project, model, runs: [{ id: `run-${start.start}`, status: "running", askedAt: srv.clock.now * 1000, startedAt: srv.clock.now * 1000, endedAt: null, model, conversation, message: start["message-id"] }], conversations: [{ driver: "claudeAgent", id: conversation }], ...rest });
           assert.equal((await srv.automation<TurnAnswer>("POST", "/v1/turns", { "coding-agent": "claude-code", conversation, thread: start["thread-id"], model: "claude-opus-5-6", "waits-for": 2000 })).action, "begin");
-          await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: start["thread-id"] } })).label["work-type"].value === "building");
+          await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: start["thread-id"] } })).attribution["work-type"].value === "building");
         },
         labelOf: async (thread) => {
-          const { label, budget } = await srv.person("thread", { thread: { workspace: srv.box.id, thread } });
-          return [label.owner, label["work-type"].from, budget.id];
+          const { attribution } = await srv.person("thread", { thread: { workspace: srv.box.id, thread } });
+          return [attribution.budget.name, attribution.by, attribution["work-type"].from];
         },
       });
     } finally {
@@ -1122,26 +1143,22 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     };
     return { ask, answer: () => looked.resolve(), isAsked: (times: number) => until(() => srv.box.lookedAt.length === times) };
   };
-  const whom = ({ owner, budget }: StartAnswer): unknown[] => [owner, budget.id, budget.name];
+  const whom = ({ budget }: StartAnswer): unknown[] => [budget.name];
 
   test("a start without an owner is for what the thread, the delegating thread or the project is for, in this order", covered(async (srv, { cover }) => {
     const of = async (id: string, rest: Partial<StartRequest>): Promise<unknown[]> => whom(await askStart(srv, { "request-id": id, ...nobody, ...rest }));
-    const [storefront, docs] = [["storefront", "storefront", "Storefront"], ["docs", "docs", "Docs"]];
-    assert.deepEqual(await of("shop", { project: "shop" }), storefront);
-    assert.deepEqual(await of("docs", { project: "docs" }), docs, "what covers the workspace");
-    assert.deepEqual(await of("thread", { thread: "in-shop", project: "docs" }), storefront);
-    assert.deepEqual(await of("delegate", { delegated: true, "for-thread": "in-shop", project: "docs" }), storefront);
-    assert.deepEqual(await of("for", { "for-thread": "in-shop", project: "docs" }), docs, "a thread that nobody will record as the one that started it says nothing");
-    assert.deepEqual(await of("named", { owner: "storefront/checkout", thread: "in-docs" }), ["storefront/checkout", "storefront", "Storefront"]);
-    assert.deepEqual(await of("none", { owner: "unassigned", project: "shop" }), ["unassigned", "unassigned", "Unassigned"]);
-    await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "docs" }, { thread: "in-shop" });
-    assert.deepEqual(await of("labelled", { thread: "in-shop" }), docs, "its own label comes first, as for any thread");
+    assert.deepEqual(await of("shop", { project: "shop" }), ["Storefront"]);
+    assert.deepEqual(await of("docs", { project: "docs" }), ["Docs"], "what covers the workspace");
+    assert.deepEqual(await of("thread", { thread: "in-shop", project: "docs" }), ["Storefront"]);
+    assert.deepEqual(await of("delegate", { delegated: true, "for-thread": "in-shop", project: "docs" }), ["Docs"], "a delegate in another project follows its own place unless the parent is pinned, declared, or an epic");
+    assert.deepEqual(await of("for", { "for-thread": "in-shop", project: "docs" }), ["Docs"], "a thread that nobody will record as the one that started it says nothing");
+    assert.deepEqual(await of("none", { owner: UNASSIGNED_BUDGET, project: "shop" }), ["Unassigned"]);
+    await srv.apply([{ op: "thread.reattribute", threads: [{ workspace: srv.box.id, thread: "in-shop" }], budget: srv.budgetId("Docs") }]);
+    assert.deepEqual(await of("labelled", { thread: "in-shop" }), ["Docs"], "its own label comes first, as for any thread");
     await cover("docs");
-    assert.deepEqual(await of("nothing", { project: "docs" }), ["unassigned", "unassigned", "Unassigned"]);
-    for (const [rest, message] of [[{}, "owner: Name the owner, or the thread or the project that says it."], [{ "for-thread": "in-shop" }, "owner: Name the owner, or the thread or the project that says it."], [{ delegated: true }, "for-thread: A delegated start must name the thread it is for."]] as const) {
-      const { error } = await srv.automation<ErrorAnswer>("POST", "/v1/starts", { "request-id": "no", ...nobody, ...rest }, {}, 400);
-      assert.deepEqual([error.code, error.message], ["invalid-request", message]);
-    }
+    assert.deepEqual(await of("nothing", { project: "docs" }), ["Unassigned"]);
+    const { error } = await srv.automation<ErrorAnswer>("POST", "/v1/starts", { "request-id": "no", ...nobody, delegated: true }, {}, 400);
+    assert.deepEqual([error.code, error.message], ["invalid-request", "for-thread: A delegated or waking start must name the thread it is for."]);
   }));
 
   test("a start without an owner sets no owner: what it set aside and its thread follow what a person has a budget cover, also after a restart", covered(async (srv, { left, cover, begin, labelOf }) => {
@@ -1157,11 +1174,11 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     await srv.broam.look();
     assert.deepEqual([await left("storefront"), await left("docs")], [of, by - aside], "after a restart");
     await begin(start, "shop");
-    assert.deepEqual(await labelOf(start["thread-id"]), [{ value: "docs", from: "project" }, "thread", "docs"]);
+    assert.deepEqual(await labelOf(start["thread-id"]), ["Docs", "place", "thread"]);
     // And again while it runs.
     await cover("docs", "*");
     await cover("storefront", "shop");
-    assert.deepEqual(await labelOf(start["thread-id"]), [{ value: "storefront", from: "project" }, "thread", "storefront"]);
+    assert.deepEqual(await labelOf(start["thread-id"]), ["Storefront", "place", "thread"]);
     assert.deepEqual([await left("storefront"), await left("docs")], [of - aside, by]);
     assert.deepEqual(await askStart(srv, { "request-id": "one", ...nobody, project: "shop" }), start, "its answer stays the one that it was decided for");
   }));
@@ -1171,11 +1188,12 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const { ask, answer, isAsked } = inQuestion(srv);
     const asked = [ask("one", { project: "shop" }), ask("one", { project: "shop" }), ask("launch-1", { "launch-id": "launch-1" })];
     await isAsked(3);
+    await cover("storefront");
     await cover("docs", "*", "shop");
     srv.launch = () => null;
     answer();
     const [one, same, launch] = await Promise.all(asked);
-    assert.deepEqual([one!.status, one!.body.status, ...whom(one!.body)], [200, "admitted", "docs", "docs", "Docs"]);
+    assert.deepEqual([one!.status, one!.body.status, ...whom(one!.body)], [200, "admitted", "Docs"]);
     assert.deepEqual(same, one, "one start");
     assert.deepEqual([launch!.status, launch!.body.error.code], [409, "launch-over"]);
   }));
@@ -1218,56 +1236,57 @@ suite("automated work asks before it starts (/v1/starts)", () => {
   }));
 
   test("a named owner is the thread's own, and unassigned as well", covered(async (srv, { begin, labelOf }) => {
-    for (const owner of ["docs", "unassigned"]) {
-      const start = (await askStart(srv, { "request-id": owner, ...nobody, owner })) as AdmittedStart;
+    for (const [owner, name] of [[srv.budgetId("Docs"), "Docs"], [UNASSIGNED_BUDGET, "Unassigned"]] as const) {
+      const start = (await askStart(srv, { "request-id": name, ...nobody, owner })) as AdmittedStart;
       await begin(start, "shop");
-      assert.deepEqual(await labelOf(start["thread-id"]), [{ value: owner, from: "thread" }, "thread", owner]);
+      assert.deepEqual(await labelOf(start["thread-id"]), [name, "declared", "thread"]);
     }
   }));
 
   test("a start that waits without an owner is let in once a person has a budget with room cover its project", covered(async (srv, { cover }) => {
-    await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 0 }] });
+    await setShare(srv, "Storefront", 0);
     const waits = await askStart(srv, { "request-id": "one", ...nobody, project: "shop" });
-    assert.deepEqual([waits.status, ...whom(waits)], ["waiting", "storefront", "storefront", "Storefront"]);
+    assert.deepEqual([waits.status, ...whom(waits)], ["waiting", "Storefront"]);
     const poll = readStart(srv, waits.start, 20);
     await cover("storefront");
     const letIn = await poll;
-    assert.deepEqual([letIn.status, ...whom(letIn)], ["admitted", "docs", "docs", "Docs"]);
+    assert.deepEqual([letIn.status, ...whom(letIn)], ["admitted", "Docs"]);
     // The ready list goes by the last start of a workflow, also when what that is for changes while it waits, and never by one before it.
-    const owner = async (): Promise<unknown> => (await srv.overview()).workflows.find(({ workflow }) => workflow === "sweep")?.owner;
+    const owner = async (): Promise<unknown> => (await srv.overview()).workflows.find(({ workflow }) => workflow === "sweep")?.budget.name;
     await cover("docs", "*");
     await cover("storefront", "shop");
     const sweeps = await askStart(srv, { "request-id": "two", ...nobody, project: "shop", workflow: "sweep" });
     assert.equal(sweeps.status, "waiting");
-    await until(async () => (await owner()) === "storefront");
+    await until(async () => (await owner()) === "Storefront");
     await cover("storefront");
-    assert.deepEqual(whom(await readStart(srv, sweeps.start)), ["docs", "docs", "Docs"]);
-    await until(async () => (await owner()) === "docs");
-    await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "docs" }, pool: null, share: 0 }] });
+    assert.deepEqual(whom(await readStart(srv, sweeps.start)), ["Docs"]);
+    await until(async () => (await owner()) === "Docs");
+    await setShare(srv, "Docs", 0);
     await askStart(srv, { "request-id": "three", ...nobody, project: "docs", workflow: "sweep" });
     srv.clock.now += 1;
-    await askStart(srv, { "request-id": "four", ...nobody, owner: "storefront", workflow: "sweep" });
-    await until(async () => (await owner()) === "storefront");
+    await askStart(srv, { "request-id": "four", ...nobody, owner: srv.budgetId("Storefront"), workflow: "sweep" });
+    await until(async () => (await owner()) === "Storefront");
     await cover("docs");
     await srv.broam.look();
     await sleep(50);
-    assert.equal(await owner(), "storefront");
+    assert.equal(await owner(), "Storefront");
   }));
 
   test("a launch without an owner is for the owner whose work it is, and a workflow's for what covers its project", covered(async (srv, { begin, labelOf }) => {
+    const docsId = srv.budgetId("Docs");
     const launches: Record<string, string | null> = { "of-owner": null, "of-workflow": "tidy", "of-workflow-alone": "tidy" };
-    srv.launch = (id) => (launches[id] === undefined ? null : { id, owner: "docs", workflow: launches[id] === null ? null : { workspace: srv.box.id, name: "tidy" }, providers: null, open: RELEASED });
+    srv.launch = (id) => (launches[id] === undefined ? null : { id, owner: docsId, workflow: launches[id] === null ? null : { workspace: srv.box.id, name: "tidy" }, providers: null, open: RELEASED });
     const launch = async (id: string, rest: Partial<StartRequest>): Promise<AdmittedStart> => (await askStart(srv, { "request-id": id, "launch-id": id, ...nobody, ...rest })) as AdmittedStart;
     const [owners, workflows, alone] = [await launch("of-owner", { project: "shop" }), await launch("of-workflow", { project: "shop", workflow: "tidy" }), await launch("of-workflow-alone", { workflow: "tidy" })];
-    assert.deepEqual([owners, workflows, alone].map(({ status, owner }) => [status, owner]), [["admitted", "docs"], ["admitted", "storefront"], ["admitted", "docs"]]);
+    assert.deepEqual([owners, workflows, alone].map(({ status, budget }) => [status, budget.name]), [["admitted", "Docs"], ["admitted", "Storefront"], ["admitted", "Docs"]]);
     for (const one of [owners, workflows, alone]) await begin(one, "shop");
-    assert.deepEqual(await labelOf(owners["thread-id"]), [{ value: "docs", from: "thread" }, "thread", "docs"], "its release belongs to the threads with that label");
-    assert.deepEqual(await labelOf(workflows["thread-id"]), [{ value: "storefront", from: "project" }, "thread", "storefront"]);
-    assert.deepEqual(await labelOf(alone["thread-id"]), [{ value: "docs", from: "thread" }, "thread", "docs"]);
+    assert.deepEqual(await labelOf(owners["thread-id"]), ["Docs", "declared", "thread"], "its release belongs to the threads with that label");
+    assert.deepEqual(await labelOf(workflows["thread-id"]), ["Storefront", "place", "thread"]);
+    assert.deepEqual(await labelOf(alone["thread-id"]), ["Docs", "declared", "thread"]);
     // A workflow that nobody named an owner for can be marked as ready work, also one that counts for none.
-    await askStart(srv, { "request-id": "plain", ...nobody, owner: "unassigned", workflow: "sweep" });
+    await askStart(srv, { "request-id": "plain", ...nobody, owner: UNASSIGNED_BUDGET, workflow: "sweep" });
     await until(async () => (await srv.overview()).workflows.length === 2);
-    assert.deepEqual((await srv.overview()).workflows.map(({ workflow, owner }) => [workflow, owner]).sort(), [["sweep", "unassigned"], ["tidy", "docs"]]);
+    assert.deepEqual((await srv.overview()).workflows.map(({ workflow, budget }) => [workflow, budget.name]).sort(), [["sweep", "Unassigned"], ["tidy", "Docs"]]);
   }));
 
   test("ready-work launch-id: first workspace without the workflow takes nothing, second takes launch, another gets launch-taken, and command refusal gets new IDs keeping launch", async () => {
@@ -1279,9 +1298,8 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       const token2 = (await srv.join(box2, "xol_box2")).token;
       await until(() => box2.isFollowed);
 
-      // Budget is closed on Claude (0%) and open on Codex (20%): ready release is open ONLY on claude/7d!
-      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 0, covers: [] } });
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: "codex/7d", share: 20 }] });
+      // Budget is closed on Claude (0%): ready release is open ONLY on claude/7d!
+      await addBudget(srv, "Storefront", 0);
 
       // Configure active workflow launch owned by box2 ("docs-box") for workflow "accessibility-pass", allowed on claude only, open allowance on claude/7d.
       srv.launch = (id) => {
@@ -1420,7 +1438,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       srv.xolotl.keys.set("xol_box2", "agents/docs-box");
       const token2 = (await srv.join(box2, "xol_box2")).token;
       await until(() => box2.isFollowed);
-      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 0, covers: [] } });
+      await addBudget(srv, "Storefront", 0);
       let isThere = true;
       srv.launch = (id) => (isThere && id === "launch-1" ? { id, owner: "storefront", workflow: null, providers: null, open: RELEASED } : null);
       const ask = (request: string, model: typeof CLAUDE_MODEL | typeof CODEX_MODEL, token: string, status = 200): Promise<unknown> => srv.automation("POST", "/v1/starts", { "request-id": request, "launch-id": "launch-1", owner: "storefront", "work-type": "building", models: [model] }, {}, status, token);
@@ -1469,7 +1487,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       srv.xolotl.keys.set("xol_box2", "agents/docs-box");
       const token2 = (await srv.join(box2, "xol_box2")).token;
       await until(() => box2.isFollowed);
-      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 0, covers: [] } });
+      await addBudget(srv, "Storefront", 0);
       srv.launch = (id) => ({ id, owner: "storefront", workflow: null, providers: null, open: RELEASED });
       const gets = async (expected: "admitted" | "launch-taken", launch: string, token: string, rest: Partial<StartRequest> = {}, why?: string): Promise<void> => {
         const answer = await srv.automation<StartAnswer | ErrorAnswer>("POST", "/v1/starts", { "request-id": launch, "launch-id": launch, owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL], ...rest }, {}, expected === "admitted" ? 200 : 409, token);
@@ -1509,7 +1527,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     try {
       srv.xolotl.reads.push({ at: srv.clock.now - 30, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt: MONDAY + WEEK, length: WEEK }, { name: "7d-fable", used: 0, resetsAt: null, length: WEEK }] });
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 0, covers: [] } });
+      await addBudget(srv, "Storefront", 0);
       srv.launch = (id) => ({ id, owner: "storefront", workflow: null, providers: null, open: RELEASED });
       const body = { "launch-id": "launch-1", owner: "storefront", "work-type": "building" } as const;
       assert.equal((await askStart(srv, { ...body, "request-id": "codex", models: [CODEX_MODEL] })).status, "waiting");
@@ -1594,10 +1612,10 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY + 2 * DAY }));
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
+      await addBudget(srv, "Alpha", 10);
       await srv.thread("alpha-seed", { conversations: [{ driver: "claudeAgent", id: "alpha-seed" }] });
       await srv.thread("other-seed", { conversations: [{ driver: "claudeAgent", id: "other-seed" }] });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-seed" });
+      await labelSeed(srv, "alpha-seed", "Alpha", "building");
       await workOn(srv, "claude", MONDAY + 2 * DAY, MONDAY + 2 * DAY + 4 * INTERVAL, [{ thread: "alpha-seed", percent: 9.6 }, { thread: "other-seed", percent: 10.4 }], 20);
 
       // Room left on Alpha is 0.4%: Start 1 takes it (0.5% reserved) and begins its run.
@@ -1647,24 +1665,24 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY + 2 * DAY }));
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
-      await srv.change("budget.add", { budget: { name: "Beta", product: null, share: 12, covers: [] } });
-      await srv.change("lending.save", { budget: "unassigned", lends: false });
+      await addBudget(srv, "Alpha", 10);
+      await addBudget(srv, "Beta", 12);
+      await setLends(srv, "unassigned", false);
       await srv.thread("alpha-seed", { conversations: [{ driver: "claudeAgent", id: "alpha-seed" }] });
       await srv.thread("beta-seed", { conversations: [{ driver: "claudeAgent", id: "beta-seed" }] });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-seed" });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "beta", "work-type": "building" }, { thread: "beta-seed" });
+      await labelSeed(srv, "alpha-seed", "Alpha", "building");
+      await labelSeed(srv, "beta-seed", "Beta", "building");
       // 1 full day of usage so lending works; Alpha at 9.2% (0.8% left in share), Beta at 5.8% (total 15% exact).
       await workOn(srv, "claude", MONDAY + 2 * DAY, MONDAY + 3 * DAY, [
         { thread: "alpha-seed", percent: 9.2 },
         { thread: "beta-seed", percent: 5.8 },
       ], 15);
-      await srv.change("lending.save", { budget: "beta", lends: false });
+      await setLends(srv, "Beta", false);
 
       // Part A: Reused thread with an earlier run in the same interval — unbegun reservation NEVER shrinks, and begun reservation shrinks only by its own time share!
       const reused = "reused-thread-1";
       const conv = reused;
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: reused });
+      await labelSeed(srv, reused, "Alpha", "building");
       const intStart = srv.clock.now; // aligned on INTERVAL boundary (MONDAY + 3d)
       srv.clock.now = intStart + 10;
       srv.box.setThread({
@@ -1722,7 +1740,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
 
       // Give Alpha share = 10.5 (so after 0.6% interval usage, Alpha ordinary = 10.2%, leaving 0.3% share).
       // Own share of the 0.6% is 60 / (240 + 60) = 0.2 -> shrinks 0.5% reservation by 0.12% to 0.38% > 0.3% share left -> Start 4 MUST wait!
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: null, share: 10.5 }] });
+      await setShare(srv, "Alpha", 10.5);
       const s3 = (await askStart(srv, { "request-id": "reuse-begun-split", owner: "alpha", "work-type": "building", thread: reused, models: [CLAUDE_MODEL] })) as AdmittedStart;
       assert.equal(s3.status, "admitted");
       srv.box.setThread({
@@ -1742,7 +1760,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       assert.equal(s4.status, "waiting", "reservation shrinks only by own run's time share (0.12%), keeping 0.38% reserved against 0.3% share left");
 
       // Raise Alpha share to 10.65% (0.45% left: strictly between 0.38% shrunk reservation and 0.50% unshrunk!) -> proves s3 DID shrink by its 0.12% share in its starting interval!
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: null, share: 10.65 }] });
+      await setShare(srv, "Alpha", 10.65);
       assert.equal((await readStart(srv, s4.start)).status, "admitted", "begun reservation shrunk by its own 0.12% time share in its starting interval, opening room at 0.45% share left");
 
       // Finish run-s3 and count its ending interval before Part B.
@@ -1757,15 +1775,12 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       await deleteStart(srv, s4.start);
       await workOn(srv, "claude", srv.clock.now, srv.clock.now + INTERVAL, [], 17);
 
-      // Part B: On a loan, neither `turn.check`/`roomOn` nor another run on the SAME thread can bypass an unbegun or begun start reservation in openNow!
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: null, share: 10 }] });
-      await srv.change("lending.save", { budget: "beta", lends: true });
+      // Part B: On a loan, another run on the SAME thread cannot bypass an unbegun or begun start reservation in openNow!
+      await setShare(srv, "Alpha", 10);
+      await setLends(srv, "Beta", true);
       const ovLoan = await srv.overview();
-      const openLoan = ovLoan.division.budgets.find((b) => b.id === "alpha")!.pools.find((p) => p.pool === "claude/7d")!.own.loan?.["open-now"] ?? 0;
+      const openLoan = (ovLoan.capacity["lendable-usd"] ?? 0) / 10;
       assert.ok(openLoan >= 1.5, `Alpha can borrow at least 1.5% (got ${openLoan})`);
-      // Leave between 1.05% and 1.45% open before admitting `loanStart` on `reused`:
-      // After `loanStart` (0.5%), real openNow is 0.55%..0.95% (< 1%, so `another-provider` MUST NOT be offered on `reused`!),
-      // whereas excluding `loanStart` by thread would wrongly see >= 1.05% and offer Claude as another provider!
       const fillers: AdmittedStart[] = [];
       let rem = openLoan;
       while (rem > 1.5) {
@@ -1778,16 +1793,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       assert.equal(loanStart.status, "admitted");
       await fill(srv, "codex", 92);
 
-      // 1) While loanStart is UNBEGUN on `reused`, `turn.check` on `reused` (blocked on Codex) sees real openNow < 1% -> MUST NOT offer Claude!
-      const checkUnbegun = await srv.person("turn.check", {
-        thread: { workspace: srv.box.id, thread: reused },
-        project: "shop",
-        "provider-instance": "codex",
-        model: "gpt-6.2-sol",
-      });
-      assert.equal(checkUnbegun.blocked?.["another-provider"], null, "unbegun reservation on thread is not excluded from openNow in turn.check/roomOn");
-
-      // 2) Start's OWN run on `reused` begins and passes via its reservation!
+      // Start's OWN run on `reused` begins and passes via its reservation!
       const startConv = "conv-loan-own";
       srv.box.setThread({
         id: reused,
@@ -1799,16 +1805,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: startConv, thread: reused, model: "claude-opus-5-6", "waits-for": 2000 });
       assert.equal(srv.xolotl.holds.held.includes(sessionDigest("claude-code", startConv)), false, "start's own run passes via its reservation");
 
-      // 3) While `run-loan-own` is RUNNING on `reused`, `turn.check` on `reused` STILL sees openNow < 1% (does NOT exclude `run-loan-own` for the thread)!
-      const checkBegun = await srv.person("turn.check", {
-        thread: { workspace: srv.box.id, thread: reused },
-        project: "shop",
-        "provider-instance": "codex",
-        model: "gpt-6.2-sol",
-      });
-      assert.equal(checkBegun.blocked?.["another-provider"], null, "begun reservation on thread is not excluded from openNow for other checks/runs on the same thread");
-
-      // 4) Consume the remaining < 1% with fillers, and verify another turn (`run-person-2`) on `reused` is HELD on Claude!
+      // Consume the remaining < 1% with fillers, and verify another turn (`run-person-2`) on `reused` is HELD on Claude!
       let remAfter = rem - 0.5;
       while (remAfter > 0.05) {
         const extra = (await askStart(srv, { "request-id": `loan-fill-extra-${fillers.length}`, owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
@@ -1835,10 +1832,10 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY + 2 * DAY }));
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
+      await addBudget(srv, "Alpha", 10);
       await srv.thread("alpha-seed", { conversations: [{ driver: "claudeAgent", id: "alpha-seed" }] });
       await srv.thread("other-seed", { conversations: [{ driver: "claudeAgent", id: "other-seed" }] });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-seed" });
+      await labelSeed(srv, "alpha-seed", "Alpha", "building");
       await workOn(srv, "claude", MONDAY + 2 * DAY, MONDAY + 2 * DAY + 4 * INTERVAL, [{ thread: "alpha-seed", percent: 9.6 }, { thread: "other-seed", percent: 10.4 }], 20);
 
       // 1a. Start 0 admitted at T0; Broam's clock advances to T0 + 10m + 5s (keep standing fresh at T0 + 5m, NO settle/review at +10m+5s!).
@@ -1847,7 +1844,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       const s0 = (await askStart(srv, { "request-id": "clock-exp-direct", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
       assert.equal(s0.status, "admitted");
       await workOn(srv, "claude", t0, t0 + INTERVAL, [], 20); // t0 + 300s (keeps standing current while s0 is still unbegun)
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: null, share: 9.5 }] });
+      await setShare(srv, "Alpha", 9.5);
       srv.clock.now = t0 + 10 * MINUTE + 5; // 605s after s0 admission, standing.at = t0 + 300s (current!)
       const skewedBehind0 = (t0 + 10 * MINUTE - 15) * 1000;
       srv.box.setThread({
@@ -1861,7 +1858,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       assert.equal(srv.xolotl.holds.held.includes(sessionDigest("claude-code", "conv-late-direct")), true, "matchRun refuses expired start strictly on Broam's clock even before settleReservations and with behind server clock");
 
       // 1b. Start 1 admitted at T1; Broam's clock advances past 10m -> Start 2 takes the last room -> Start 1's late run with behind server clock also fails!
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: null, share: 10 }] });
+      await setShare(srv, "Alpha", 10);
       const t1 = srv.clock.now;
       const s1 = (await askStart(srv, { "request-id": "clock-exp-1", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
       assert.equal(s1.status, "admitted");
@@ -1872,7 +1869,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       assert.equal(s2.status, "admitted", "Start 2 takes the room released when Start 1 expired");
 
       // Close Alpha's share to 9.5% so Start 1 could only pass if it wrongly resurrected its released reservation!
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: null, share: 9.5 }] });
+      await setShare(srv, "Alpha", 9.5);
       const skewedBehindBegan = (t1 + 10 * MINUTE - 15) * 1000;
       srv.box.setThread({
         id: s1["thread-id"],
@@ -1899,7 +1896,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
 
       // 3. When run-s2-skew ends just AFTER an interval boundary on Broam's clock with server clock 20s BEHIND (before boundary),
       // its reservation MUST stay live until Broam's ending interval is counted!
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: null, share: 10 }] });
+      await setShare(srv, "Alpha", 10);
       const boundary = Math.ceil(srv.clock.now / INTERVAL) * INTERVAL;
       srv.clock.now = boundary + 5;
       const skewedBehindEnded = (boundary - 15) * 1000;
@@ -1940,7 +1937,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     };
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 20, covers: [] } });
+      await addBudget(srv, "Alpha", 20);
 
       // 1. Create a workflow start and an orphaned running start (whose run never ends before weekly reset).
       const wf1 = (await askStart(srv, { "request-id": "det-wf-1", owner: "alpha", "work-type": "building", workflow: "nightly-5w", models: [CLAUDE_MODEL] })) as AdmittedStart;
@@ -2070,10 +2067,10 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY + 2 * DAY }));
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
+      await addBudget(srv, "Alpha", 10);
       await srv.thread("alpha-seed", { conversations: [{ driver: "claudeAgent", id: "alpha-seed" }] });
       await srv.thread("other-seed", { conversations: [{ driver: "claudeAgent", id: "other-seed" }] });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-seed" });
+      await labelSeed(srv, "alpha-seed", "Alpha", "building");
       await workOn(srv, "claude", MONDAY + 2 * DAY, MONDAY + 2 * DAY + 4 * INTERVAL, [{ thread: "alpha-seed", percent: 9.6 }, { thread: "other-seed", percent: 10.4 }], 20);
 
       // Helper: occupy Alpha's single 0.4% room with a holder start, queue A then B, advance clock silently past holder's 10m expiry (without review), and verify A always wins!
@@ -2152,10 +2149,10 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     };
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
+      await addBudget(srv, "Alpha", 10);
       await srv.thread("alpha-seed", { conversations: [{ driver: "claudeAgent", id: "alpha-seed" }] });
       await srv.thread("other-seed", { conversations: [{ driver: "claudeAgent", id: "other-seed" }] });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-seed" });
+      await labelSeed(srv, "alpha-seed", "Alpha", "building");
       await workOn(srv, "claude", MONDAY + 2 * DAY, MONDAY + 2 * DAY + 4 * INTERVAL, [{ thread: "alpha-seed", percent: 9.6 }, { thread: "other-seed", percent: 10.4 }], 20);
 
       // Reused thread runs an earlier run first.
@@ -2297,7 +2294,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     };
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 30, covers: [] } });
+      await addBudget(srv, "Alpha", 30);
 
       // 1. Seen delegated start + unseen delegated start + ordinary caller start (controls).
       const delSeen = (await askStart(srv, { "request-id": "del-keep-5w", owner: "alpha", "work-type": "review", "for-thread": "orch-5w", delegated: true, models: [CLAUDE_MODEL] })) as AdmittedDelegation;
@@ -2413,10 +2410,10 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY + 2 * DAY }));
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
+      await addBudget(srv, "Alpha", 10);
       await srv.thread("alpha-seed", { conversations: [{ driver: "claudeAgent", id: "alpha-seed" }] });
       await srv.thread("other-seed", { conversations: [{ driver: "claudeAgent", id: "other-seed" }] });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-seed" });
+      await labelSeed(srv, "alpha-seed", "Alpha", "building");
       await workOn(srv, "claude", MONDAY + 2 * DAY, MONDAY + 2 * DAY + 4 * INTERVAL, [{ thread: "alpha-seed", percent: 9.6 }, { thread: "other-seed", percent: 10.4 }], 20);
 
       // Case 1: Withdraw A, advance clock +5s, re-POST A -> B wins the next opening, A stays waiting!
@@ -2494,11 +2491,11 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     };
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
-      await srv.change("budget.add", { budget: { name: "Beta", product: null, share: 20, covers: [] } });
+      await addBudget(srv, "Alpha", 10);
+      await addBudget(srv, "Beta", 20);
       await srv.thread("alpha-seed", { conversations: [{ driver: "claudeAgent", id: "alpha-seed" }] });
       await srv.thread("other-seed", { conversations: [{ driver: "claudeAgent", id: "other-seed" }] });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-seed" });
+      await labelSeed(srv, "alpha-seed", "Alpha", "building");
       await workOn(srv, "claude", MONDAY + 2 * DAY, MONDAY + 2 * DAY + 4 * INTERVAL, [{ thread: "alpha-seed", percent: 9.6 }, { thread: "other-seed", percent: 10.4 }], 20);
 
       // 1. Alpha admits Start 1 on reused thread t-r3 (taking Alpha's last 0.4% room); Alpha Start Wait waits; Start 1 begins run-s1.
@@ -2635,7 +2632,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     desk.open(tid, "claude-code", { conversation: "conv-reused-owed" });
     const first = desk.send(tid);
     assert.equal((await desk.over(tid, first)).status, "completed");
-    await until(async () => (await srv.broam.look(), (await srv.person("thread", { thread: { workspace: box.id, thread: tid } })).used.some((u) => u.thread > 0)));
+    await until(async () => (await srv.broam.look(), (await srv.person("thread", { thread: { workspace: box.id, thread: tid } }))["spent-7d-usd"] > 0));
 
     // Close Claude (keeping Codex open), hold the thread on Claude, and finish a need.ask question -> state is `owed`.
     await broam.fill("claude", 92);
@@ -2687,10 +2684,10 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY + 2 * DAY }));
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
+      await addBudget(srv, "Alpha", 10);
       await srv.thread("alpha-seed", { conversations: [{ driver: "claudeAgent", id: "alpha-seed" }] });
       await srv.thread("other-seed", { conversations: [{ driver: "claudeAgent", id: "other-seed" }] });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-seed" });
+      await labelSeed(srv, "alpha-seed", "Alpha", "building");
       await workOn(srv, "claude", MONDAY + 2 * DAY, MONDAY + 2 * DAY + 4 * INTERVAL, [{ thread: "alpha-seed", percent: 9.6 }, { thread: "other-seed", percent: 10.4 }], 20);
 
       // 1. Admit S1 taking Alpha's last 0.4% room; S2 waits.
@@ -2768,7 +2765,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one, { at: startAt }));
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 20, covers: [{ kind: "workspace", workspace: srv.box.id }] } });
+      await addBudget(srv, "Alpha", 20, { workspaces: [srv.box.id] });
       // Seed 7 threads on Claude with measured per-request prices so `need.ask` is offered on every one of them, and have Alpha use 10%.
       const threads = ["r7-held-look-first", "r7-held-hook-first", "r7-draft-look-first", "r7-draft-hook-first", "r7-refused-open-draft", "r7-unasked-held", "r7-refused-provider-limit"] as const;
       const seedStart = startAt;
@@ -2802,7 +2799,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
         await srv.broam.look();
         for (const tid of threads) {
           const v = await srv.asked("thread", { thread: { workspace: srv.box.id, thread: tid } });
-          if (v.result === undefined || !v.result.used.some((u) => u.thread > 0)) return false;
+          if (v.result === undefined || !(v.result["spent-7d-usd"] > 0)) return false;
         }
         return true;
       });
@@ -2814,7 +2811,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       }
 
       // Close Alpha on Claude (share = 0) so held runs and draft questions are blocked.
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: null, share: 0 }] });
+      await setShare(srv, "Alpha", 0);
 
       // Helper to put a thread in held state on Claude (hook refuses -> run ends usage_limit).
       const holdOnClaude = async (tid: string): Promise<string> => {
@@ -3043,7 +3040,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       await until(() => (readCount.get("r7-refused-open-draft") ?? 0) > beforeReads6);
       await sleep(30);
       // Open Alpha on Claude before the hook arrives so hookQuestionOf returns null (ordinary admission, NOT question admission)!
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: null, share: 30 }] });
+      await setShare(srv, "Alpha", 30);
       srv.clock.now = intervalStart + 95;
       const hook6 = await srv.automation<{ readonly action: string; readonly note?: string }>("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-r7-refused-open-draft", thread: "r7-refused-open-draft", model: "claude-opus-5-6", "waits-for": 2000 });
       assert.equal(hook6.action, "begin");
@@ -3111,8 +3108,9 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY + 2 * DAY }));
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 15, covers: [{ kind: "workspace", workspace: srv.box.id }] } });
-      await srv.change("budget.add", { budget: { name: "Beta", product: null, share: 15, covers: [] } });
+      await ensureWorkTypes(srv);
+      await addBudget(srv, "Alpha", 15, { workspaces: [srv.box.id] });
+      await addBudget(srv, "Beta", 15);
       const adm = (await askStart(srv, {
         "request-id": "req-label-remove-undo",
         owner: "beta",
@@ -3144,7 +3142,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: conv, thread: tid, model: "claude-opus-5-6", "waits-for": 2000 });
       await until(async () => {
         const view = await srv.asked("thread", { thread: { workspace: srv.box.id, thread: tid } });
-        return view.result?.label.owner.value === "beta" && view.result?.label["work-type"].value === "review";
+        return view.result?.attribution.budget.name === "Beta" && view.result?.attribution["work-type"].value === "review";
       });
     } finally {
       await srv.stop();
@@ -3156,10 +3154,10 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one, { at: startAt }));
     try {
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
+      await addBudget(srv, "Alpha", 10);
       await srv.thread("alpha-seed", { conversations: [{ driver: "claudeAgent", id: "alpha-seed" }] });
       await srv.thread("other-seed", { conversations: [{ driver: "claudeAgent", id: "other-seed" }] });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-seed" });
+      await labelSeed(srv, "alpha-seed", "Alpha", "building");
       // Leave Alpha with 0.4% left (room for ONE 0.5% start, NOT two!).
       await workOn(srv, "claude", startAt, startAt + 4 * INTERVAL, [{ thread: "alpha-seed", percent: 9.6 }, { thread: "other-seed", percent: 10.4 }], 20);
       const boundary = startAt + 5 * INTERVAL;

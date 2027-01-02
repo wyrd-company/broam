@@ -35,6 +35,7 @@ import { providerOf } from "./sources/sessions.ts";
 import { Xolotl, XolotlError, type AccountNow } from "./sources/xolotl.ts";
 import { BEGINS_WITHIN, savedProviderOf, startClaimsOf, Starts, WAITING_FOR, waitingStartsOf } from "./starts/starts.ts";
 import type { LaunchLookup } from "./starts/types.ts";
+import { UNASSIGNED_BUDGET } from "./store/budget-tables.ts";
 import { check, OtherVersionError } from "./store/database.ts";
 import { Store, TABLES, type Place } from "./store/store.ts";
 import { TABLES as TURN_TABLES, TurnStore } from "./store/turn-store.ts";
@@ -211,7 +212,11 @@ export class Service {
       through: () => background.stands.through,
       corrections: configuration.pools,
       place: (workspace, id) => this.#turns.thread(workspace, id),
-      labelOf: (workspace, there) => labelThere(workspace, there, labelFacts()),
+      labelOf: (workspace, there) => {
+        const legacy = labelThere(workspace, there, labelFacts());
+        const resolved = counts().ofStart(workspace, { owner: null, thread: there.thread ?? null, parent: there.parent ?? null, project: there.project ?? null, workType: null });
+        return { ...legacy, owner: { value: resolved.budget.id === UNASSIGNED_BUDGET ? null : resolved.budget.id, from: resolved.by === "unassigned" ? null : "project" } };
+      },
       placeOf: (workspace, start) => {
         const { budget, slice } = counts().ofStart(workspace, start);
         return { budget: budget.id, slice: slice?.id ?? null, "work-type": start.workType };
