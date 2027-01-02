@@ -400,7 +400,7 @@ export function threadView(context: CheckContext, ref: ThreadRef): ThreadView | 
     estimated,
     "read-at": timeOrNull(readAt),
     overrides: ownOverrides,
-    continued: continuedEntry === null ? null : { at: time(continuedEntry.at), text: continuedEntry.kind === "override" ? "Override granted" : release !== null ? "It is ready work" : "Budget opened" },
+    continued: continuedEntry === null ? null : { at: time(continuedEntry.at), text: continuedEntry.kind === "override" ? "An override was granted" : release !== null ? "It is ready work" : `${by.of(ref.workspace, ref.thread).budget.name} opened` },
     release,
   };
 }

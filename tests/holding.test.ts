@@ -87,7 +87,7 @@ suite("a thread whose budget is used", { concurrency: 6 }, () => {
     }
     assert.deepEqual(await broam.heldNames(), ["first", "second", "third"]);
     await broam.open();
-    await until(async () => (await broam.heldNames()).length === 0);
+    await until(async () => (await broam.heldNames()).length === 0 && desk.dispatched.length === 3);
     assert.deepEqual(desk.dispatched.map(({ threadId }) => threadId), ["first", "second", "third"]);
   }));
 
