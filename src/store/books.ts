@@ -643,6 +643,9 @@ export class Books {
     const prefix = `share:cap:${name}`;
     this.#db.run("UPDATE setting SET value = NULL WHERE name = ?1 OR substr(name, 1, length(?1) + 1) = ?1 || '@'", prefix);
   }
+  setSetting(name: string, value: unknown, change: string): void {
+    this.#db.run("INSERT INTO setting (name, value, change) VALUES (?, ?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value, change = excluded.change", name, value === null ? null : JSON.stringify(value), change);
+  }
 
   // Threads.
 
