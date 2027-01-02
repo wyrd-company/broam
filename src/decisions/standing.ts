@@ -298,7 +298,7 @@ interface Parts {
  * pool's week is over. The new one has not begun until something shows it, and blocks nothing. Whoever decides from a copy
  * of where everything stands needs this too.
  */
-export function asTimePasses<Stands extends Pick<Standing, "at" | "pools" | "overrides" | "releases" | "combined"> & Partial<Pick<Standing, "measured">>>(standing: Stands, now: Seconds): Stands {
+export function asTimePasses<Stands extends Pick<Standing, "at" | "pools" | "overrides" | "releases" | "combined"> & Partial<Pick<Standing, "measured" | "short">>>(standing: Stands, now: Seconds): Stands {
   const isPast = ({ resetsAt }: PoolNow): boolean => resetsAt !== null && resetsAt <= now;
   const isDue = ({ expectedReset }: PoolNow): boolean => expectedReset?.state === "expected" && expectedReset.at <= now;
   const hasOpened = ({ opensAt }: { readonly opensAt: Seconds | null }): boolean => opensAt !== null && opensAt <= now;
@@ -325,7 +325,9 @@ export function asTimePasses<Stands extends Pick<Standing, "at" | "pools" | "ove
   const aged = <One extends { readonly share: number; readonly spent: number; readonly opensAt: Seconds | null }>(one: One, whole: number): One => (hasOpened(one) ? { ...one, opensAt: null, spent: Math.min(one.spent, Math.max(0, (one.share / 100) * whole * (1 - 1e-6))) } : one);
   const budgets = new Map([...combined.budgets].map(([id, one]) => [id, aged(one, combined.capacity ?? 0)] as const));
   const parts = new Map([...combined.parts].map(([id, one]) => [id, aged(one, ((budgets.get(one.parent)?.share ?? 0) / 100) * (combined.capacity ?? 0))] as const));
-  return { ...standing, pools, overrides, combined: { ...combined, budgets, parts, windfalls }, releases: standing.releases.filter(({ pool }) => pool === null || pools.get(pool)?.resetsAt != null), ...(measured && { measured }) };
+  // What was used of a short limit is no part of its next window, so a reservation keeps all of its room there.
+  const short = standing.short && new Map([...standing.short].map(([id, one]) => [id, pools.get(id)?.resetsAt == null ? { ...one, used: new Map() } : one] as const));
+  return { ...standing, pools, overrides, ...(short && { short }), combined: { ...combined, budgets, parts, windfalls }, releases: standing.releases.filter(({ pool }) => pool === null || pools.get(pool)?.resetsAt != null), ...(measured && { measured }) };
 }
 
 /** What a page says of time reservations looks this far back for work that keeps one. */

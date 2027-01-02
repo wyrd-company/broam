@@ -153,9 +153,8 @@ export function releaseFor({ releases, claims, combined }: Pick<Stands, "release
 export const roomOf = ({ claims, combined }: Pick<Stands, "claims" | "combined">, { id, left }: Pick<OpenRelease, "id" | "left">, isOwn: (claim: Claim) => boolean = () => false): number =>
   claims.reduce((room, claim) => (claim.release === id && !isOwn(claim) ? room - remainsOf(claim, combined) : room), left);
 
-type On = PoolNow & { readonly resetsAt: Seconds };
-/** A pool can block when its period has begun, and when it is a week or a short one. */
-const canBlock = (pool: PoolNow): pool is On => pool.kind !== "other" && pool.resetsAt !== null;
+/** A week can block once its period has begun. A shorter limit can also before that, because what would begin it now can run into what a reservation keeps. */
+const canBlock = ({ kind, resetsAt, limit }: PoolNow): boolean => (kind === "short" ? limit.length !== null : kind === "weekly" && resetsAt !== null);
 
 /** The pools that a model draws on. */
 export const drawnOn = ({ pools }: Pick<Stands, "pools">, provider: KnownProvider, model: string | null, corrections: Corrections): PoolNow[] => {
@@ -175,11 +174,11 @@ interface Reason {
   readonly clears: Reopening | null;
 }
 const written = (at: Seconds, about: boolean): Reopening => ({ at: new Date(at * 1000).toISOString().replace(".000Z", "Z"), about });
-/** When a pool resets: as the provider named it, or before that when a person expects one. */
-const resetOf = ({ expectedReset, planUntil, resetsAt }: On): Reopening => (expectedReset?.state === "expected" && planUntil !== resetsAt ? { ...written(expectedReset.at, true), expected: true } : written(resetsAt, false));
+/** When a pool resets: as the provider named it, or before that when a person expects one. `null` for one that has not begun. */
+const resetOf = ({ expectedReset, planUntil, resetsAt }: PoolNow): Reopening | null => (resetsAt === null ? null : expectedReset?.state === "expected" && planUntil !== resetsAt ? { ...written(expectedReset.at, true), expected: true } : written(resetsAt, false));
 
 /** What a limit shorter than a day says to some work. What is set aside for the work itself is never counted. */
-function shortCheck(pool: On, { claims, combined, reservations, short, at: worked, now: at = worked }: Stands, asked: Pick<Asked, "budget" | "slice" | "isStart" | "work-type" | "model" | "provider">, overrides: readonly ActiveOverride[]): Check {
+function shortCheck(pool: PoolNow, { claims, combined, reservations, short, at: worked, now: at = worked }: Stands, asked: Pick<Asked, "budget" | "slice" | "isStart" | "work-type" | "model" | "provider">, overrides: readonly ActiveOverride[]): Check {
   const found = short.get(pool.id);
   const on: ShortPool = { provider: pool.limit.provider, used: pool.used!, resetsAt: pool.resetsAt, length: pool.limit.length!, capacityUsd: found?.capacityUsd ?? null };
   // A reservation for a sub-slice is for the work in it, and work is asked for by its budget.
@@ -189,23 +188,25 @@ function shortCheck(pool: On, { claims, combined, reservations, short, at: worke
   if (asked.slice != null && used.has(asked.slice)) used.set(budget, used.get(budget) ?? used.get(asked.slice)!);
   const holdings = holdingsOn(own, on, { used, workedBetween: (id, from, until) => (found?.worked.get(id) ?? []).some((span) => span.from < until && (span.until ?? Infinity) > from) }, at);
   const asking = { budget, override: overrides.length === 0 ? null : { confirmsReservations: overrides.some(({ confirmsReservations }) => confirmsReservations === true) } };
-  if (asked.isStart !== true) return checkTurn(holdings, on, asking, at);
+  /** Before it has begun, only a reservation or another start gives a reason to wait. Without one no reset would ever let in what is too large for the whole of it. */
+  const ofBegun = (check: Check, others: readonly Start[]): Check => (pool.resetsAt === null && check.holdings.length === 0 && others.length === 0 ? { ...check, isHeld: false, recheckAt: null } : check);
+  if (asked.isStart !== true) return ofBegun(checkTurn(holdings, on, asking, at), []);
   const live: Start[] = claims.filter((claim) => claim.isReservation === true && claim.provider === pool.limit.provider).map((claim) => ({ id: claim.id!, budget: claim.budget, expectedUsd: claim.usd === null ? null : remainsOf(claim, combined) }));
-  return checkStart(holdings, on, asking, { id: "", expectedUsd: expectedUsd(combined, asked["work-type"], asked.model) }, live, at);
+  return ofBegun(checkStart(holdings, on, asking, { id: "", expectedUsd: expectedUsd(combined, asked["work-type"], asked.model) }, live, at), live);
 }
 
 const clock = (at: Seconds): string => `${new Date(at * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
 /** Everything of one provider limit that blocks some work, in the order in which a person is told. `returns` is what its budget may take from the reserve. */
-function onPool(pool: On, standing: Stands, asked: Asked, overrides: readonly ActiveOverride[], returns: () => number): { readonly reasons: Reason[]; readonly crosses?: Crossing } {
+function onPool(pool: PoolNow, standing: Stands, asked: Asked, overrides: readonly ActiveOverride[], returns: () => number): { readonly reasons: Reason[]; readonly crosses?: Crossing } {
   const { limit, kind, used, types } = pool;
   const { reserve } = standing.combined;
   const reasons: Reason[] = [];
   const add = (blocker: Blocker["kind"], text: string, clears = resetOf(pool)): void => {
-    reasons.push({ blocker: { kind: blocker, text: clears.expected === true ? `${text}, and a reset is expected before its own` : text, pool: pool.id }, clears });
+    reasons.push({ blocker: { kind: blocker, text: clears?.expected === true ? `${text}, and a reset is expected before its own` : text, pool: pool.id }, clears });
   };
   const isOverridden = overrides.length > 0;
-  const isFull = used !== null && used >= 100;
+  const isFull = used !== null && used >= 100 && pool.resetsAt !== null;
   const what = kind === "short" ? windowNameOf(limit) : "limit";
   if (isFull) add("provider-limit", `${ownLimit(limit, what)} is reached`);
   /** What lets work past the reserve leaves the last of a limit alone, so that what runs already can end. */

@@ -235,6 +235,34 @@ suite("time reservations", () => {
     assert.deepEqual([kinds(short(70, around), asked("b", { slice: "b-lib" })), texts(short(70, around), asked("b"))], [[], ["Claude's 5-hour limit reserves 30% remaining for Library until 2027-03-01 10:59 UTC"]]);
   });
 
+  test("hold a start that would begin the limit and run into them, and a turn only once the limit is as full as that", () => {
+    const keeps = { reservations: [reservation({ reservedPct: 80, startAt: MONDAY + HOUR } as Partial<Reservation>)], short: shortNow({}, 100), expected: new Map([[JSON.stringify([null, "claude-opus-5-6"]), 25]]) };
+    const idle = (around: Around = {}, used = 0): Standing => standing(divided({ a: 40, b: 30 }), [poolOf(CLAUDE, {}), poolOf(SHORT, { used, hasBegun: false })], { ...keeps, ...around });
+    const start = asked("a", { isStart: true });
+    // It would take 25 percent of what begins with it, and 15 are left beside the reservation.
+    const { reasons, reopens, crosses } = decide(idle(), start, []);
+    assert.deepEqual(reasons, [{ kind: "short-pool", text: "Claude's 5-hour limit reserves 80% remaining for B until 2027-03-01 12:00 UTC", pool: "claude/5h" }]);
+    assert.deepEqual([reopens, crosses], [{ at: at(3 * HOUR), about: true }, { id: "tr_1", name: "Lesson", budget: "b", until: MONDAY + 3 * HOUR }]);
+    assert.deepEqual([kinds(idle(), asked("b", { isStart: true })), kinds(idle(), asked("a"))], [[], []], "its own budget, and a turn on an unused limit");
+    assert.deepEqual(kinds(idle({ reservations: [reservation({ reservedPct: 80, startAt: MONDAY + 5 * HOUR } as Partial<Reservation>)] }), start), [], "it begins after the limit would have reset");
+    assert.deepEqual(kinds(idle({ overrides: [override("t", 5, { confirmsReservations: true })] }), asked("a", { isStart: true, thread: { workspace: "box", thread: "t" } })), []);
+    assert.equal(guardOf(idle(), idle().pools.get("claude/5h")!).state, "open", "a guard says nothing of reservations");
+  });
+
+  test("keep all of their room once the limit has reset, also before the next pass, whatever their budget used before", () => {
+    const begun = short(85, { reservations: [reservation({ reservedPct: 80, durationMin: 600 })], short: shortNow({ b: 80 }, 100), expected: new Map([[JSON.stringify([null, "claude-opus-5-6"]), 25]]) });
+    const reset = asTimePasses(begun, MONDAY + 3 * HOUR);
+    assert.equal(reset.pools.get("claude/5h")!.resetsAt, null);
+    assert.deepEqual([kinds(begun, asked("a")), kinds(reset, asked("a")), kinds({ ...reset, now: MONDAY + 3 * HOUR }, asked("a", { isStart: true }))], [[], [], ["short-pool"]]);
+  });
+
+  test("an unused limit alone holds nothing, also not a start that is larger than all of it", () => {
+    const stand = (around: Around = {}): Standing => standing(divided({ a: 40, b: 30 }), [poolOf(CLAUDE, {}), poolOf(SHORT, { used: 0, hasBegun: false })], { short: shortNow({}, 20), expected: new Map([[JSON.stringify([null, "claude-opus-5-6"]), 25]]), ...around });
+    assert.deepEqual(kinds(stand(), asked("a", { isStart: true })), []);
+    const { reasons, reopens, atLatest } = decide(stand({ claims: [claim("b", 5, { id: "s1", provider: "claude", isReservation: true })] }), asked("a", { isStart: true }), []);
+    assert.deepEqual([reasons.map(({ kind }) => kind), reopens, atLatest !== undefined], [["short-pool"], null, true], "beside another start it waits, and nobody knows for how long");
+  });
+
   test("starts count what other starts have set aside of the limit, and a turn only what is measured", () => {
     const live = [claim("a", 10, { id: "s1", provider: "claude", isReservation: true })];
     const stand = (used: number, usd = 50): Standing => short(used, { reservations: [], claims: live, short: shortNow({}, usd) });
