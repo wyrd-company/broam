@@ -28,3 +28,5 @@ expected-outcomes:
         Inherits modest vendor list-price differences across flagship models from different providers.
     - >-
         Requires Xolotl pricing coverage for every active provider model so unpriced fallback stays rare.
+    - >-
+        Accepted reserve limit: if simultaneous combined-pool loans exceed `reserve_pct` and every budget returns to spend 100% of its share in the same seven-day window, the finite reserve can absorb at most `reserve_pct` of returning claims (for both lenders and non-lenders), after which operator overrides or provider resets settle remaining pressure.

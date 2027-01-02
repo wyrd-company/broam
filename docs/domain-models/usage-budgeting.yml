@@ -84,12 +84,12 @@ aggregates:
         description: A scheduled short-window margin began protecting its target budget on a provider's shorter limit.
   - name: Thread Attribution
     description: >-
-      The deterministic mapping of every thread and interval to exactly one active budget (and optional ongoing sub-slice) in strict precedence order: operator explicit pin, active epic thread group, parent-thread epic or operator pin, agent-declared active epic, managed work type and ongoing sub-slice intersection rules (specificity `repo > project > workspace`, then priority), place (`thread_group > repo > project > workspace`, including migrated place-covered epics), person handle (non-scheduled threads), and Unassigned. Retroactive fixes via change sets update both the rolling seven-day gate and retained 90-day reporting history.
+      The deterministic mapping of every thread and interval to exactly one active budget (and optional ongoing sub-slice) in strict precedence order: operator explicit pin, active budget thread group (epic or ongoing, #196), parent-thread epic or operator pin, declared budget (agent active epic or workflow/migrated owner), managed work type and ongoing sub-slice intersection rules (specificity `repo > project > workspace`, then priority), place (`repo > project > workspace`, including migrated place-covered epics), person handle (non-scheduled threads), and Unassigned (`bdg_unassigned`). Retroactive fixes via change sets update both the rolling seven-day gate and retained 90-day reporting history.
     commands:
       - name: Label Thread
         description: Records a thread's factual managed work type or active declared epic without overwriting an operator pin.
       - name: Reattribute Threads
-        description: Reassigns one or more threads (individually or by filter) to a target budget through a staged change set.
+        description: Reassigns one or more threads (by explicit IDs, or by a filter resolved to explicit IDs when staged) to a target budget through a staged change set.
     events:
       - name: Thread Attributed
         description: A thread's factual label or explicit budget attribution changed.

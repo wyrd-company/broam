@@ -23,27 +23,26 @@ design-challenges:
     Use is grey, and the rule for amber is one for all pages, made of figures that Broam gives.
 proposed-design:
   high-level-overview: >-
-    The plugin has four pages behind one icon, and each reads an action of its own. Budgets shows the present week, Notifications what a person can put right, Environments whether agents are held, and Reporting the weeks that are settled. When a week is settled, Broam writes how each budget stood, so that Reporting shows it as it was.
+    Broam's UI views (shared between the Kiroshi desktop plugin and the standalone mobile-first web UI defined in [Standalone mobile-first web UI](standalone-mobile-ui.yml)) separate day-to-day budgeting, thread attribution, staged changes, actionable notifications, historical reporting, audit history, and environment health so each view reads only the slice it shows.
   frame: |-
-    Four tabs stand at the top: **Budgets**, **Notifications** with its count, **Environments** and **Reporting**. The sidebar icon opens Notifications while the dot is on and Budgets otherwise. Each page uses the full width of the window from 390 pixels on, and works by keyboard alone. Everything opens in place, and there are no dialogs. A change shows at the bottom of the page with **Undo** for as long as it can be undone.
+    On desktop (`>= 960px`), top navigation exposes **Budgets**, **Threads**, **Changes** (with pending count), **Notifications** (with count), **Reporting**, **Audit**, and **Environments** (on mobile widths `360px–430px`, sticky bottom navigation groups these into **Budgets**, **Threads**, **Changes**, and **More**, as [Standalone mobile-first web UI](standalone-mobile-ui.yml) defines). The sidebar icon opens Notifications while the dot is on and Budgets otherwise. Everything opens in place with no dialogs, and direct operational settings show **Undo** for ten minutes while policy edits stage into **Changes**.
 
-    Two states stand in one line at the top of all four pages, because they are about every figure: that Broam cannot be reached, with the age of what is shown and every change turned off, and that Xolotl does not answer, so that budgets are not applied. Neither is a notification, because no action on the page ends it.
+    Two states stand in one line at the top of all views, because they are about every figure: that Broam cannot be reached, with the age of what is shown and every change turned off, and that Xolotl does not answer, so that budgets are not applied. Neither is a notification, because no action on the page ends it.
 
-    | Page | Reads | When |
+    | View | Reads | When |
     |---|---|---|
     | Budgets | `budgets`, and `budget` for each open row | When it opens, every 30 seconds, and after a change |
-    | A form on it | `choices`, and the previews | When the form opens, and as the person changes it |
+    | Threads | `threads` | When it opens, on filter change, and after a change |
+    | Changes | `change-sets`, `choices`, and change-set previews | When it opens, on edit, and after a change |
     | Notifications, its count and the dot | `notifications` | Once a minute for all three, also while no page is open, and after a change |
+    | Reporting & Audit | `report`, `audit` | When it opens, and when its view changes |
     | Environments | `environments` | When it opens, every 30 seconds, and after a change |
-    | Reporting | `report` | When it opens, and when its view changes |
 
-    `api` in the service has one module for each of these reads. They share what the worker handed over after its last pass, so none of them works a week out.
+    `api` in the service has one module for each of these reads. They share what the worker handed over after its last pass, so none of them recomputes the window per request.
   budgets-page: >-
     Superseded by [standalone mobile UI](standalone-mobile-ui.yml), [combined capacity and pacing](combined-capacity-and-pacing.yml) and [unified budgets and attribution](unified-budgets-and-attribution.yml). Both the Kiroshi desktop plugin and the standalone mobile-first web interface render the combined rolling seven-day division bar, provider pacing cards, unified ongoing budgets (with nested sub-slices) and standalone epics (with effort bets, live ETAs and over-bet flags), active short-window time reservations, ready work, and the staged Change Set tray.
   a-part-of-the-week: |-
-    Fable's limit is a part of Claude's week and never more than half of it. So the Budgets page shows it in percent of Claude's week: "22.7% of 50%", with a bar half as long as Claude's. A budget with a share of 35% has "of 17.5%" there.
-
-    Everything else keeps the pool's own percent. A share is one number for every pool, readings, charges and decisions go by the pool's own limit, and the [HTTP API](../specifications/http-api.yml) gives every figure of a pool in its own percent, with `part` beside it. The page multiplies by `part` in one function, through which every figure in a line of a pool that is `inside` another goes: what is used, the share, the forecast, what is borrowed and lent, what is left of the reserve, and the marks on the bar. It rounds to a tenth after that. What a person types or grants, such as a share or an override's amount with what of it is used, stays the number that it is, and so does the text of a reason, which names the limit that it is about.
+    Fable's nested weekly limit is a part of Claude's week and never more than half of it. On Claude's provider pacing card, Broam scales Fable's bar by `part` ("22.7% of 50%", half as long as Claude's) so nested model-family pressure reads cleanly beside the outer pool. Nested pools are excluded from combined capacity `C_total` (`combined-capacity-and-pacing.yml`), while readings and provider-local exhaustion guards still evaluate Fable in its own percentage with `part` beside it.
 
     | `part` | Figures and bar | Words |
     |---|---|---|
