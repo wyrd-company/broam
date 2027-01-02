@@ -9,13 +9,12 @@ import { budgetGate, guardOf } from "../src/decisions/decisions.ts";
 import type { GoingClaim } from "../src/decisions/standing.ts";
 import { GateEvents } from "../src/events/gates.ts";
 import { isKnownEvent } from "../src/interface/gate-events.ts";
-import type { GateState } from "../src/interface/http-api.generated.ts";
-import type { AdmittedStart, GateList, StartAnswer, TurnAnswer } from "../src/interface/v0-2/http-api.generated.ts";
+import type { AdmittedStart, GateList, GateState, StartAnswer, TurnAnswer } from "../src/interface/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, intervalAt, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { TurnStore } from "../src/store/turn-store.ts";
 import { assertGateEvent } from "./definition.ts";
-import { Serving } from "./serving.ts";
+import { rules, Serving } from "./serving.ts";
 import { NatsStandIn } from "./stand-ins/nats.ts";
 import { claim, CLAUDE, divided, done, limit, poolOf, standing } from "./standing.ts";
 import { MONDAY } from "./told.ts";
@@ -238,14 +237,15 @@ async function playLiveSequence(seed: number): Promise<void> {
     await srv.broam.look();
 
     await srv.thread("t-sf-seed", { project: "sf-proj", conversations: [] });
-    await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 40, covers: [{ kind: "project", workspace: srv.box.id, project: "sf-proj" }] } });
-    await srv.change("budget.add", { budget: { name: "Billing", product: null, share: 30, covers: [] } });
-    await srv.change("lending.save", { budget: "storefront", lends: false });
-    await srv.change("lending.save", { budget: "billing", lends: false });
-    await srv.change("lending.save", { budget: "unassigned", lends: false });
-    for (const [id, owner] of [["t-sf", "storefront"], ["t-bill", "billing"], ["t-un", null]] as const) {
-      await srv.thread(id, { conversations: [{ driver: "claudeAgent", id }] });
-      if (owner !== null) await srv.automation("PUT", "/v1/threads/{thread}/label", { owner }, { thread: id });
+    await srv.apply([
+      { op: "budget.create", name: "Storefront", kind: "ongoing", share: 40, lends: false, rules: rules({ projects: [{ workspace: srv.box.id, project: "sf-proj" }] }) },
+      { op: "budget.create", name: "Billing", kind: "ongoing", share: 30, lends: false, rules: rules({ projects: [{ workspace: srv.box.id, project: "bill-proj" }] }) },
+      { op: "budget.update", budget: "bdg_unassigned", lends: false },
+    ]);
+    const storefrontId = srv.budgetId("Storefront");
+    const billingId = srv.budgetId("Billing");
+    for (const [id, project] of [["t-sf", "sf-proj"], ["t-bill", "bill-proj"], ["t-un", "other-proj"]] as const) {
+      await srv.thread(id, { project, conversations: [{ driver: "claudeAgent", id }] });
     }
     const from = half - 4 * INTERVAL;
     for (let i = 0; i < 4; i++) {
@@ -258,7 +258,7 @@ async function playLiveSequence(seed: number): Promise<void> {
     srv.clock.now = half;
     await srv.broam.look();
     await srv.learn();
-    await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread"].length === 0));
+    await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread-7d-usd"] === 0));
 
     let share = 40;
     let used = { "t-sf": 30, "t-bill": 18, "t-un": 5 };
@@ -299,7 +299,7 @@ async function playLiveSequence(seed: number): Promise<void> {
         const action = pick(["narrow", "close", "open"] as const);
         if (action === "open") {
           share = Math.min(60, share + 10);
-          await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share }] });
+          await srv.apply([{ op: "budget.update", budget: storefrontId, share }]);
         } else {
           const sf = Math.max(used["t-sf"], action === "narrow" ? share * 0.95 : share + 0.5);
           await spend({ "t-sf": sf, "t-un": Math.max(used["t-un"], action === "narrow" ? 81 - sf - used["t-bill"] : 0) });
@@ -307,11 +307,11 @@ async function playLiveSequence(seed: number): Promise<void> {
       } else if (roll < 0.42) {
         // Test narrowed single-place invariant against live Service, with intervening person turns between admission and begin!
         const gates = await srv.automation<GateList>("GET", "/v1/gates");
-        const sfState = gates.gates.find((g) => g.budget === "storefront" && g.pool === CLAUDE_POOL)!.state;
+        const sfState = gates.budgets.find((g) => g.kind === "budget" && g.budget === storefrontId)!.state;
         if (sfState === "narrowed" && activeAuto === null) {
           const [r1, r2] = await Promise.all([
-            srv.automation<StartAnswer>("POST", "/v1/starts", { "request-id": `live-${seed}-${++reqSeq}`, owner: "storefront", "work-type": "building", models: [{ "provider-instance": "claudeAgent", model: "claude-opus-5-6" }] }),
-            srv.automation<StartAnswer>("POST", "/v1/starts", { "request-id": `live-${seed}-${++reqSeq}`, owner: "storefront", "work-type": "building", models: [{ "provider-instance": "claudeAgent", model: "claude-opus-5-6" }] }),
+            srv.automation<StartAnswer>("POST", "/v1/starts", { "request-id": `live-${seed}-${++reqSeq}`, owner: storefrontId, "work-type": "building", models: [{ "provider-instance": "claudeAgent", model: "claude-opus-5-6" }] }),
+            srv.automation<StartAnswer>("POST", "/v1/starts", { "request-id": `live-${seed}-${++reqSeq}`, owner: storefrontId, "work-type": "building", models: [{ "provider-instance": "claudeAgent", model: "claude-opus-5-6" }] }),
           ]);
           const admitted = [r1, r2].filter((x): x is AdmittedStart => x.status === "admitted");
           assert.equal(admitted.length, 1, `at most one start admitted on narrowed gate (seed ${seed} step ${step})`);
@@ -368,22 +368,17 @@ async function playLiveSequence(seed: number): Promise<void> {
         const earlyHook = await srv.automation<TurnAnswer>("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: `c-${earlyId}`, thread: earlyId, model: "claude-opus-5-6", "waits-for": 1500 });
         assert.equal(earlyHook.action, "begin");
         const gates = await srv.automation<GateList>("GET", "/v1/gates");
-        const sfState = gates.gates.find((g) => g.budget === "storefront" && g.pool === CLAUDE_POOL)!.state;
+        const sfState = gates.budgets.find((g) => g.kind === "budget" && g.budget === storefrontId)!.state;
         if (sfState === "narrowed") {
           assert.equal(srv.xolotl.holds.held.includes(sessionDigest("claude-code", `c-${earlyId}`)), false, "early hook with unknown run never narrowed");
         }
       } else if (roll < 0.7) {
-        // Remove Billing budget or undo its removal (exercises broam.gate.removed + re-announcement under live Service!).
+        // Close Billing budget or reopen it (exercises broam.gate.removed + re-announcement under live Service!).
         if (removedBillingChangeId === null) {
-          const cid = `rem-bill-${seed}-${++reqSeq}`;
-          await srv.change("budget.remove", { budget: "billing" }, cid);
-          removedBillingChangeId = cid;
+          await srv.apply([{ op: "budget.close", budget: billingId }]);
+          removedBillingChangeId = billingId;
         } else {
-          const undone = await srv.asked("change.undo", { "change-id": `undo-${seed}-${++reqSeq}`, undo: removedBillingChangeId });
-          if (undone.refused !== undefined) {
-            // Another change or a >10m clock jump (e.g. weekly reset) closed the undo window; add Billing back directly.
-            await srv.change("budget.add", { budget: { name: "Billing", product: null, share: 30, covers: [] } });
-          }
+          await srv.apply([{ op: "budget.reopen", budget: billingId, share: 30 }]);
           removedBillingChangeId = null;
         }
       } else if (roll < 0.8) {
@@ -418,8 +413,8 @@ async function playLiveSequence(seed: number): Promise<void> {
         // If storefront is narrowed and an outage scheduled run is still active, a competing start MUST wait!
         if (activeAuto !== null) {
           const gates = await srv.automation<GateList>("GET", "/v1/gates");
-          if (gates.gates.find((g) => g.budget === "storefront" && g.pool === CLAUDE_POOL)!.state === "narrowed") {
-            const probe = await srv.automation<StartAnswer>("POST", "/v1/starts", { "request-id": `probe-${seed}-${++reqSeq}`, owner: "storefront", "work-type": "building", models: [{ "provider-instance": "claudeAgent", model: "claude-opus-5-6" }] });
+          if (gates.budgets.find((g) => g.kind === "budget" && g.budget === storefrontId)!.state === "narrowed") {
+            const probe = await srv.automation<StartAnswer>("POST", "/v1/starts", { "request-id": `probe-${seed}-${++reqSeq}`, owner: storefrontId, "work-type": "building", models: [{ "provider-instance": "claudeAgent", model: "claude-opus-5-6" }] });
             assert.equal(probe.status, "waiting", `outage scheduled run must hold narrowed place after restart (seed ${seed} step ${step})`);
             await srv.automation("DELETE", "/v1/starts/{start}", undefined, { start: probe.start }, 204);
           }
@@ -437,8 +432,8 @@ async function playLiveSequence(seed: number): Promise<void> {
     await srv.restart();
     const truth = new Map<string, GateState>();
     const apiGates = await srv.automation<GateList>("GET", "/v1/gates");
-    for (const gate of apiGates.gates) truth.set(gate.budget === "unassigned" ? "bdg_unassigned" : srv.budgetId(gate.budget), gate.state);
-    truth.set(CLAUDE_POOL, all() >= 85 ? "narrowed" : "open");
+    for (const gate of apiGates.budgets) if (gate.kind === "budget") truth.set(gate.budget, gate.state);
+    for (const gate of apiGates.providers) truth.set(gate.pool, gate.state);
     await until(() => {
       const state = nats.consumerState();
       return (

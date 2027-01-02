@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { HeldThread } from "../src/interface/v0-2/http-api.generated.ts";
+import type { HeldThread } from "../src/interface/http-api.generated.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
-import { Serving } from "./serving.ts";
+import { rules, Serving } from "./serving.ts";
 import { Desk, type Agent } from "./stand-ins/desk.ts";
 import { T3CodeStandIn } from "./stand-ins/t3code.ts";
 import { until } from "./until.ts";
@@ -13,6 +13,7 @@ import { until } from "./until.ts";
 export class Holding {
   readonly serving: Serving;
   readonly desk: Desk;
+  storefrontId = "";
   readonly #home: string;
   readonly #others: T3CodeStandIn[] = [];
 
@@ -38,7 +39,9 @@ export class Holding {
     box.limits = serving.box.limits;
     serving.xolotl.keys.set(`xol_${name}`, `agents/${name}`);
     const { token } = await serving.join(box, `xol_${name}`);
-    await serving.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [serving.box, ...this.#others].map(({ id }) => ({ kind: "workspace", workspace: id })) });
+    await serving.apply([
+      { op: "budget.update", budget: this.storefrontId, rules: rules({ workspaces: [serving.box, ...this.#others].map(({ id }) => id) }) },
+    ]);
     // A turn that began before Broam followed it would go ahead.
     await until(() => box.isFollowed);
     return { box, token, desk: new Desk(box, { home: this.#home, broam: serving.broam.url, token }, serving.xolotl.url, `xol_${name}`) };
@@ -48,15 +51,23 @@ export class Holding {
     const serving = await Serving.start(true, prepare);
     const home = mkdtempSync(join(tmpdir(), "broam-holding-"));
     const holding = new Holding(serving, home);
-    mkdirSync(join(home, ".config/broam"), { recursive: true });
-    writeFileSync(join(home, ".config/broam/hook.yml"), `broam-url: ${serving.broam.url}\ntoken: {value: ${serving.token}}\n`);
-    // What T3 Code says of Antigravity comes after the first look.
-    await until(async () => (await serving.broam.look(), (await serving.person("budgets", {})).division.pools.length === 3));
-    await serving.learn();
-    await serving.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "workspace", workspace: serving.box.id }] } });
-    // A turn that began before Broam followed it would go ahead.
-    await until(() => serving.box.isFollowed);
-    return holding;
+    try {
+      mkdirSync(join(home, ".config/broam"), { recursive: true });
+      writeFileSync(join(home, ".config/broam/hook.yml"), `broam-url: ${serving.broam.url}\ntoken: {value: ${serving.token}}\n`);
+      // What T3 Code says of Antigravity comes after the first look.
+      await until(async () => (await serving.broam.look(), (await serving.person("budgets", {})).pacing.length === 3));
+      await serving.learn();
+      await serving.apply([
+        { op: "budget.create", ref: "storefront", name: "Storefront", kind: "ongoing", share: 10, rules: rules({ workspaces: [serving.box.id] }) },
+      ]);
+      holding.storefrontId = serving.budgetId("Storefront");
+      // A turn that began before Broam followed it would go ahead.
+      await until(() => serving.box.isFollowed);
+      return holding;
+    } catch (error) {
+      await holding.stop();
+      throw error;
+    }
   }
 
   /** Runs a test with a Broam of its own. */
@@ -130,7 +141,7 @@ export class Holding {
       const week = box.limits!.windows.find(({ id }) => id === "gemini-weekly")!;
       box.setLimits({ readAt: at, windows: [{ id: "gemini-5h", minutes: length / 60, used, resetsAt }, week] });
       // T3 Code tells it in its own time.
-      await until(async () => (await this.serving.broam.look(), (await this.serving.person("budgets", {})).division.pools.some(({ provider: of, short }) => of === provider && short.some((one) => one.used === used))));
+      await until(async () => (await this.serving.broam.look(), (await this.serving.person("budgets", {})).pacing.some(({ provider: of, "short-limits": short }) => of === provider && short.some((one) => one["used-pct"] === used))));
     } else {
       const week = reads.findLast((one) => one.provider === provider)!.windows.find(({ name }) => name === "7d")!;
       reads.push({ at, provider, windows: [{ name: "5h", used, resetsAt, length }, week] });
@@ -142,9 +153,11 @@ export class Holding {
     for (const provider of ["claude", "codex", "antigravity"]) await this.fill(provider, providers.includes(provider) ? 20 : 92);
     await this.open();
   }
-  /** Sets the budget's share on one weekly pool (or all pools when `pool` is `null`). */
-  async shareOn(pool: string | null, share: number | null): Promise<void> {
-    await this.serving.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool, share }] });
+  /** Sets the budget's share on combined capacity. */
+  async shareOn(_pool: string | null, share: number | null): Promise<void> {
+    await this.serving.apply([
+      { op: "budget.update", budget: this.storefrontId, share: share ?? 10 },
+    ]);
   }
   async #share(share: number): Promise<void> {
     await this.shareOn(null, share);

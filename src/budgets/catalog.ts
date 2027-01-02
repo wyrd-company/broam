@@ -114,6 +114,7 @@ export class Edit {
   }
 
   create({ share, rules = NO_RULES, ...rest }: NewBudget): BudgetId {
+    if (share < 0 || share > 100) refuse(`The share of ${rest.name} must be between 0 and 100`);
     if (rest.kind !== "epic" && EPIC_ONLY.some((key) => rest[key] != null)) refuse(`${rest.name} is no epic, and only an epic has outcomes, a bet and tasks`);
     const id = this.#add({ ...rest, rules: normal(rules) });
     this.#share({ id, share: 0 }, share);
@@ -125,6 +126,7 @@ export class Edit {
     if (found.parent !== null) refuse(`${found.name} is a sub-slice, and all of it is set at once`);
     if (found.kind === "system" && (share !== undefined || rules !== undefined || Object.keys(patch).some((key) => key !== "lends" && key !== "neverBorrows"))) refuse("Unassigned has what is left, so only whether it lends and borrows can be set");
     if (found.kind !== "epic" && EPIC_ONLY.some((key) => patch[key] != null)) refuse(`${found.name} is no epic, and only an epic has outcomes, a bet and tasks`);
+    if (share !== undefined && (share < 0 || share > 100)) refuse(`The share of ${found.name} must be between 0 and 100`);
     this.#books.setBudget(found.id, { ...patch, ...(rules === undefined ? {} : { rules: normal(rules) }) });
     if (share !== undefined) this.#share(found, share);
   }
@@ -132,12 +134,14 @@ export class Edit {
   /** Changes a share from now on. With `isSpared`, a cut lets what was used before go on counting by the larger share. */
   setShare(of: BudgetId, share: number, isSpared = false): void {
     const found = this.#own(of, "given a share");
+    if (share < 0 || share > 100) refuse(`The share of ${found.name} must be between 0 and 100`);
     this.#share(found, share);
     if (isSpared && share > 0 && share < found.share) this.#books.spareCut({ id: `gf_${ulid(this.#now)}`, budget: found.id, at: this.#now, before: found.share, after: tenth(share) });
   }
 
   /** Sets what is kept back. Unassigned gains or loses it. */
   setReserve(percent: number): void {
+    if (percent < 0 || percent > 100) refuse("The reserve must be between 0 and 100");
     const before = reserveOf(this.#books.budgets());
     this.#books.setShare(UNASSIGNED_BUDGET, tenth(this.#books.budget(UNASSIGNED_BUDGET)!.share + before - percent), this.#now);
   }
@@ -183,6 +187,7 @@ export class Edit {
   reopen(of: BudgetId, share: number): void {
     const found = this.#books.budget(of) ?? refuse(`There is no budget ${of}`, "unknown-budget");
     if (found.status !== "closed") refuse(`${found.name} is not closed`);
+    if (share < 0 || share > 100) refuse(`The share of ${found.name} must be between 0 and 100`);
     this.#books.setBudget(found.id, { status: "active", closedAt: null, ...this.#noAuthority(found) });
     this.#share(found, share);
   }
@@ -204,6 +209,7 @@ export class Edit {
   upsertSubSlice({ id, parent, name, share, rules, description = "", priority = 0 }: SubSlice): BudgetId {
     const within = this.#own(parent, "divided");
     if (within.kind !== "ongoing") refuse(`${within.name} is an epic, and only an ongoing budget has sub-slices`);
+    if (share < 0 || share > 100) refuse(`The share of sub-slice ${name} must be between 0 and 100`);
     const all = { name, description, parent: within.id, priority, rules: { ...NO_RULES, ...places(rules) } };
     if (id === undefined) return this.#add({ kind: "ongoing", ...all, share: tenth(share), lends: false, neverBorrows: true });
     this.#slice(id);
@@ -259,7 +265,10 @@ export function problemsOf(budgets: readonly StoredBudget[], workTypes: Readonly
     const sum = tenth(own.reduce((all, { share }) => all + share, 0));
     if (sum > 100) problems.push(`The sub-slices of ${within.name} come to ${sum}% of it`);
     if (within.kind === "epic") problems.push(`${within.name} has sub-slices, which an epic cannot have`);
-    for (const { name, rules } of own) if (rules.repos.length + rules.projects.length + rules.workspaces.length === 0) problems.push(`The sub-slice ${name} names no place`);
+    for (const { name, share, rules } of own) {
+      if (share < 0 || share > 100) problems.push(`The share of sub-slice ${name} is outside 0 to 100`);
+      if (rules.repos.length + rules.projects.length + rules.workspaces.length === 0) problems.push(`The sub-slice ${name} names no place`);
+    }
   }
   return problems;
 }

@@ -4,7 +4,6 @@ import { SecretError } from "../configuration/secrets.ts";
 import { budgetGate, guardOf, partGate, type Stands } from "../decisions/decisions.ts";
 import type { GateEvent, GateRemovedEvent } from "../interface/gate-events.generated.ts";
 import type { Blocker, BudgetGate, GateState, ProviderGuard } from "../interface/http-api.generated.ts";
-import type { Blocker as Found } from "../interface/v0-2/http-api.generated.ts";
 import { onChange, type Log } from "../log.ts";
 import { MINUTE, type Seconds } from "../pools/types.ts";
 import { STREAM, type EventSink, type Notice, type StreamEvent } from "../sources/nats.ts";
@@ -38,8 +37,8 @@ export const gateEventOf = (row: StoredGateState): GateEvent | GateRemovedEvent 
   return row.state === "removed" ? { id, type: "broam.gate.removed", at, budget: row.budget } : { id, type: EVENT_TYPE[row.state], at, gate: row.gate };
 };
 
-/** What blocks some work, as it is published. What is about combined capacity is about no limit. */
-export const saidOf = ({ kind, text, pool }: Found): Blocker => ({ kind: kind === "type-cap" ? "old-limit" : kind, text, pool: ["budget", "sub-slice", "narrowed"].includes(kind) ? null : pool, reservation: null });
+/** What blocks some work, as it is published. */
+export const saidOf = ({ kind, text, pool, reservation }: Blocker): Blocker => ({ kind, text, pool, reservation });
 
 /** Every gate that there is: that of each budget and sub-slice on combined capacity, and the guard of each limit. */
 export function gatesOf(stands: Stands): (BudgetGate | ProviderGuard)[] {

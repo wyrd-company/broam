@@ -40,6 +40,9 @@ jobs:
           enable-cache: false
       - name: Install pinned pnpm
         run: npm install --global --allow-scripts=pnpm "$(node -p 'require("./package.json").packageManager')"
+      - name: Install pinned kynes
+        if: matrix.task == 'check:core'
+        run: node scripts/install-kynes.mjs "${RUNNER_TEMP}/kynes-bin/kynes" && echo "${RUNNER_TEMP}/kynes-bin" >> "${GITHUB_PATH}"
       - run: task ${{ matrix.task }}
 
   release:

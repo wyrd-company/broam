@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import { suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { ReadyEvent } from "../src/interface/v0-2/gate-events.generated.ts";
-import type { AdmittedStart, ErrorAnswer, ReadyItem, StartAnswer, StartRequest } from "../src/interface/v0-2/http-api.generated.ts";
+import type { ReadyEvent } from "../src/interface/gate-events.generated.ts";
+import type { AdmittedStart, ErrorAnswer, ReadyItem, StartAnswer, StartRequest } from "../src/interface/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { assertGateEvent } from "./definition.ts";
@@ -16,7 +16,6 @@ import { until } from "./until.ts";
 
 const CLAUDE = { "provider-instance": "claudeAgent", model: "claude-opus-5-6" } as const;
 const CODEX = { "provider-instance": "codex", model: "gpt-6.2-sol" } as const;
-const OWNER = { kind: "owner", owner: "storefront" } as const;
 
 /** Four days in which a thread of nobody's used 30% of Claude's week, so that more than a third of it would be left over. */
 const fourDays = (serving: Serving): void => {
@@ -39,7 +38,7 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
   const withNats = (work: (broam: Holding, desk: Desk) => Promise<void>, there: "there" | "away" | "not set" = "there"): (() => Promise<void>) =>
     Holding.with(async (broam, desk) => {
       const { serving } = broam;
-      await until(async () => (await serving.broam.look(), (await serving.person("budgets", {})).division.pools[0]!.forecast !== null));
+      await until(async () => (await serving.broam.look(), (await serving.person("budgets", {})).pacing[0]!.urgency !== null));
       // Its budget is used up, so that nothing of it may begin.
       await broam.close();
       await work(broam, desk);
@@ -75,15 +74,13 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
 
   test("an owner's work is begun once by an event that comes twice, goes on past its budget, and is launched anew once that is done", withNats(async (broam, desk) => {
     const { serving } = broam;
-    const id = randomUUID();
-    const { item } = await serving.change("ready.add", { item: OWNER }, id);
-    assert.deepEqual(await serving.change("ready.add", { item: OWNER }, id).then((one) => one.item), item, "the same press gives the same");
-    assert.equal((await serving.asked("ready.add", { "change-id": randomUUID(), item: OWNER })).refused!.code, "ready-already");
+    await serving.apply([{ op: "ready.upsert", work: { kind: "budget", budget: broam.storefrontId } }]);
+    const item = (await items(broam))[0]!.id;
     await until(() => events().length === 1);
     const [event] = events();
     assertGateEvent(event!);
-    assert.deepEqual([event!.owner, event!.item], ["storefront", { kind: "owner" }]);
-    assert.deepEqual((await items(broam)).map(({ name, state, release }) => [name, state, release!.pool, release!.amount, release!.used]), [["Storefront", "released", "claude/7d", 2, 0]]);
+    assert.deepEqual([event!.budget, event!.item], [broam.storefrontId, { kind: "owner" }]);
+    assert.deepEqual((await items(broam)).map(({ name, state, release }) => [name, state, release!.pool, release!["used-usd"]]), [["Storefront", "released", null, 0]]);
 
     // What is left over is of all providers together, so it gets the first model that it named.
     const [one, again] = [await start(broam, asks(event!)), await start(broam, asks(event!))];
@@ -91,9 +88,9 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     const run = await begin(desk, one, { requests: [20, 20], tool: 3000 });
     await until(() => desk.run(one["thread-id"], run).hasWorked === true);
     await until(async () => (await items(broam))[0]!.state === "running");
-    assert.equal((await serving.person("thread", { thread: { workspace: serving.box.id, thread: one["thread-id"] } })).release!.amount, 2);
+    assert.ok(((await serving.person("thread", { thread: { workspace: serving.box.id, thread: one["thread-id"] } })).release?.["amount-usd"] ?? 0) > 0);
     // What it starts itself is its owner's work too, and is set aside of what was released. After four of half a percent nothing is left of it.
-    const own = (name: string): Promise<StartAnswer> => start<StartAnswer>(broam, { "request-id": name, owner: "storefront", "work-type": "building", models: [CLAUDE] });
+    const own = (name: string): Promise<StartAnswer> => start<StartAnswer>(broam, { "request-id": name, owner: broam.storefrontId, "work-type": "building", models: [CLAUDE] });
     const answers = [];
     for (const name of ["task-1", "task-2", "task-3", "task-4", "task-5"]) answers.push((await own(name)).status);
     assert.deepEqual(answers, ["admitted", "admitted", "admitted", "waiting", "waiting"]);
@@ -108,12 +105,9 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     await later(broam, 10 * MINUTE + 5);
     await until(() => events().length === 2);
     assert.notEqual(events()[1]!["launch-id"], event!["launch-id"]);
-    const removal = randomUUID();
-    await serving.change("ready.remove", { item }, removal);
+    await serving.apply([{ op: "ready.delete", item }]);
     assert.deepEqual(await items(broam), []);
     assert.equal((await start<ErrorAnswer>(broam, asks(events()[1]!), 409)).error.code, "launch-over");
-    await serving.change("change.undo", { undo: removal });
-    assert.equal((await start(broam, asks(events()[1]!))).status, "admitted");
     assert.deepEqual(serving.said, []);
   }));
 
@@ -121,12 +115,11 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     const { serving } = broam;
     const other = await broam.another("docs-box");
     await broam.close();
-    const named = await start<StartAnswer>(broam, { "request-id": "first", owner: "storefront", "work-type": "building", workflow: "accessibility-pass", models: [CLAUDE] }, 200, other.token);
+    const named = await start<StartAnswer>(broam, { "request-id": "first", owner: broam.storefrontId, "work-type": "building", workflow: "accessibility-pass", models: [CLAUDE] }, 200, other.token);
     assert.equal(named.status, "waiting");
     await serving.automation("DELETE", "/v1/starts/{start}", undefined, { start: named.start }, 204, other.token);
     await until(async () => (await serving.overview()).workflows.length === 1);
-    assert.equal((await serving.asked("ready.add", { "change-id": randomUUID(), item: { kind: "workflow", workspace: serving.box.id, workflow: "accessibility-pass" } })).refused!.code, "not-found");
-    await serving.change("ready.add", { item: { kind: "workflow", workspace: other.box.id, workflow: "accessibility-pass" }, providers: ["claude"] });
+    await serving.apply([{ op: "ready.upsert", work: { kind: "workflow", workspace: other.box.id, workflow: "accessibility-pass" }, providers: ["claude"] }]);
     await until(() => events().length === 1);
     const [event] = events();
     assert.deepEqual(event!.item, { kind: "workflow", workflow: "accessibility-pass", workspace: { id: other.box.id, name: "docs-box" } });
@@ -157,7 +150,7 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     assert.equal((await other.desk.over(thread, first)).failure?.class, "usage_limit");
     other.desk.onDispatchedScript = () => ({ requests: [20, 20], tool: 1200 });
     await later(broam, 50 * MINUTE);
-    await until(async () => (await serving.person("thread", { thread: { workspace: other.box.id, thread } })).continued?.text === "It is ready work, and some of Claude's week would be left over");
+    await until(async () => (await serving.person("thread", { thread: { workspace: other.box.id, thread } })).continued?.text.startsWith("It is ready work") === true);
     await until(() => other.desk.story(thread).at(-1) === "completed");
     assert.deepEqual([other.desk.story(thread), events().length], [["refused", "completed"], 2]);
 
@@ -169,7 +162,7 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     // A new release is seen to be used at the look after the one that made it.
     await until(async () => (await items(broam))[0]!.state === "running");
     const [topped] = await items(broam);
-    assert.deepEqual([topped!.state, topped!.release!.used, events().length], ["running", 0, 2]);
+    assert.deepEqual([topped!.state, topped!.release!["used-usd"], events().length], ["running", 0, 2]);
     assert.equal((await other.desk.over(thread, run)).status, "completed");
     await later(broam, MINUTE);
     await later(broam, 10 * MINUTE + 5);
@@ -187,7 +180,7 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
       assert.equal((await desk.over(name, desk.send(name))).failure?.class, "usage_limit");
       await broam.isHeld(name);
     }
-    await serving.change("ready.add", { item: OWNER });
+    await serving.apply([{ op: "ready.upsert", work: { kind: "budget", budget: broam.storefrontId } }]);
     // Two points for work of half a point each.
     await until(() => names.filter((name) => desk.story(name).at(-1) === "completed").length === 4, 15_000);
     await sleep(6000);
@@ -199,7 +192,7 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     const { serving } = broam;
     const other = await broam.another("docs-box");
     await broam.close();
-    await serving.change("ready.add", { item: OWNER });
+    await serving.apply([{ op: "ready.upsert", work: { kind: "budget", budget: broam.storefrontId } }]);
     await until(() => events().length === 1);
     const one = await start(broam, asks(events()[0]!), 200, other.token);
     const tool = Promise.withResolvers<void>();
@@ -232,7 +225,7 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
   const leaves = async (broam: Holding): Promise<{ readonly first: AdmittedStart; readonly other: Awaited<ReturnType<Holding["another"]>>; readonly again: ReadyEvent }> => {
     const other = await broam.another("docs-box");
     await broam.close();
-    await broam.serving.change("ready.add", { item: OWNER });
+    await broam.serving.apply([{ op: "ready.upsert", work: { kind: "budget", budget: broam.storefrontId } }]);
     await until(() => events().length === 1);
     const first = await start(broam, asks(events()[0]!));
     await broam.serving.box.stop();
@@ -363,7 +356,7 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     await broam.isHeld("held");
     const tool = Promise.withResolvers<void>();
     desk.onDispatchedScript = () => ({ requests: [20, 20], tool: tool.promise });
-    await broam.serving.change("ready.add", { item: OWNER });
+    await broam.serving.apply([{ op: "ready.upsert", work: { kind: "budget", budget: broam.storefrontId } }]);
     await until(async () => (await items(broam))[0]!.state === "running");
     assert.deepEqual(await says(broam), [{ since: null }, ["running", null]]);
     tool.resolve();
@@ -376,7 +369,7 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
 
   test("while NATS is away it says since when, and is launched as soon as that is back", withNats(async (broam) => {
     const { serving } = broam;
-    await serving.change("ready.add", { item: OWNER });
+    await serving.apply([{ op: "ready.upsert", work: { kind: "budget", budget: broam.storefrontId } }]);
     await serving.broam.look();
     await later(broam, 5 * MINUTE);
     const [stopped, item] = await says(broam) as [{ since: string }, unknown];

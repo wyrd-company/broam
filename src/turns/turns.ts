@@ -588,7 +588,7 @@ export class Turns {
     if (run !== null && last !== null && this.#isOwn(workspace, thread.id, run.message, last.id, decision.overrides) && ["refused", "paused"].includes(store.decided(workspace, last.id)?.decision ?? "")) return admit(null);
 
     if (this.#mono() >= until) return admit("the decision came too late");
-    const pool = reasons[0]!.pool;
+    const pool = reasons[0]!.pool ?? `${providerOf(agent)}/7d`;
     if (agent === "antigravity") {
       const waits: Waits = { pool, reasons, reopens, model, since: this.#waitsSince(workspace, thread.id, observedAt) };
       if (run === null || run.isWake) {
@@ -680,13 +680,13 @@ export class Turns {
     }
     // If the 15-second bounded waiting hold already stands for this conversation, keep it current and ask the agent to go on into it.
     if (this.#holds.all().some((hold) => hold.session === session && hold.isUp)) {
-      this.#holds.tell(session, told, decision.reasons[0]!.pool);
+      this.#holds.tell(session, told, decision.reasons[0]!.pool ?? `${providerOf(agent)}/7d`);
       store.markEndActed(workspace, runId);
       return { action: "go-on", reason: ASK_END_REASON };
     }
     const hookAskedAt = arrivedMono + waits - ASKED_AT_TRANSIT_MARGIN;
     const became = await this.#holds.ask({
-      workspace, thread: threadId, agent, session, clients: this.#clientsOf(workspace), model, pool: decision.reasons[0]!.pool, ...told,
+      workspace, thread: threadId, agent, session, clients: this.#clientsOf(workspace), model, pool: decision.reasons[0]!.pool ?? `${providerOf(agent)}/7d`, ...told,
       quietSince: null,
       waitsUntil: until,
       hookAskedAt,
@@ -1147,7 +1147,7 @@ export class Turns {
           this.#holds
             .ask({
               workspace: row.workspace, thread: row.thread, agent: row.agent, session: row.session,
-              clients: this.#clientsOf(row.workspace), model: row.model, pool: decision.reasons[0]!.pool, ...toldOf(decision, this.#parts.now()),
+              clients: this.#clientsOf(row.workspace), model: row.model, pool: decision.reasons[0]!.pool ?? `${providerOf(row.agent)}/7d`, ...toldOf(decision, this.#parts.now()),
               quietSince: this.#mono(), waitsUntil: null,
             })
             .finally(() => this.#bounding.delete(row.session)),
@@ -1699,7 +1699,7 @@ export class Turns {
       // One for good stands until a hook lets another turn begin there, because T3 Code can go on by itself with what was refused, and Codex runs no hook for that.
       if (hold.isForGood && !isGone) continue;
       if (decision.reasons.length === 0 || isGone) this.#run(this.#holds.end(hold.session), "A hold does not end");
-      else this.#holds.tell(hold.session, toldOf(decision, this.#parts.now()), decision.reasons[0]!.pool);
+      else this.#holds.tell(hold.session, toldOf(decision, this.#parts.now()), decision.reasons[0]!.pool ?? hold.pool);
     }
     for (const { seen, hold, after } of this.held()) {
       const qRow = this.#parts.store.question(seen.workspace, seen.id);
@@ -1713,7 +1713,7 @@ export class Turns {
       const { model } = seen.model;
       const { reasons, reopens } = known(seen.workspace, seen.id, this.#agentOf(seen), model, hold.wait.isAutomation ? { isAutomation: true } : undefined);
       // When it reopens can change while the reason stays, as with a loan, whose time is an estimate.
-      const pool = reasons[0]?.pool;
+      const pool = reasons[0]?.pool ?? hold.wait.pool;
       const isSame = pool === hold.wait.pool && reasonOf(reasons) === reasonOf(hold.wait.reasons) && reopens?.at === hold.wait.reopens?.at && reopens?.about === hold.wait.reopens?.about && model === hold.wait.model;
       if (pool !== undefined && !isSame) this.#parts.store.moveWait(hold.wait, { ...hold.wait, pool, reasons, reopens, model });
       void after;
@@ -1908,7 +1908,7 @@ export class Turns {
     const decision = this.#parts.blockers()(workspace, id, "codex", model.model);
     if (decision.reasons.length === 0) return;
     const session = sessionDigest("codex", last.conversation);
-    const became = await this.#holds.ask({ workspace, thread: id, agent: "codex", session, clients: this.#clientsOf(workspace), model: model.model, pool: decision.reasons[0]!.pool, ...toldOf(decision, this.#parts.now()), quietSince, waitsUntil: null });
+    const became = await this.#holds.ask({ workspace, thread: id, agent: "codex", session, clients: this.#clientsOf(workspace), model: model.model, pool: decision.reasons[0]!.pool ?? "codex/7d", ...toldOf(decision, this.#parts.now()), quietSince, waitsUntil: null });
     // A turn has begun there, or the just-finished turn ended within the answer's transit before `quietSince`. Try once more after a short pause before leaving it alone for `BUSY_FOR`.
     if (became === "busy" && !(this.#left.get(key)?.run === latest!.id && this.#left.get(key)?.retried)) {
       this.#left.set(key, { run: latest!.id, until: this.#mono() + BUSY_RETRY, retried: true });

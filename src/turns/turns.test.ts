@@ -22,7 +22,7 @@ import type { GoOn, Hold, RunRead, ThreadRead, ThreadSeen } from "./types.ts";
 import { CARRY_ON, OVERRIDE_CARRY_ON, RESUME } from "./words.ts";
 
 const AGENTS: Record<string, CodingAgent> = { claudeAgent: "claude-code", claude_work: "claude-code", codex: "codex", antigravity: "antigravity" };
-const BLOCKED: Decision = { reasons: [{ kind: "budget", text: "Checkout has used its 40% of Claude's week", pool: "claude/7d" }], reopens: { at: new Date(Date.now() + 3_600_000).toISOString(), about: false }, budget: "checkout", aside: null, overrides: [] };
+const BLOCKED: Decision = { reasons: [{ kind: "budget", text: "Checkout has used its 40% of Claude's week", pool: null, reservation: null }], reopens: { at: new Date(Date.now() + 3_600_000).toISOString(), about: false }, budget: "checkout", aside: null, overrides: [] };
 const OPEN: Decision = { reasons: [], reopens: null, budget: "checkout", aside: null, overrides: [] };
 
 suite("a turn", () => {

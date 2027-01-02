@@ -5,6 +5,8 @@ import { INTERVAL } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Holding } from "./holding.ts";
 
+import { rules } from "./serving.ts";
+
 test("a hook has its answer while Broam works out a preview of a large week", Holding.with(async (broam, desk) => {
   const { serving } = broam;
   const { now } = serving.clock;
@@ -22,7 +24,11 @@ test("a hook has its answer while Broam works out a preview of a large week", Ho
   desk.open("asks", "claude-code");
 
   const done: string[] = [];
-  const previews = Array.from({ length: 6 }, (_, index) => serving.person("budget.preview", { budget: { name: `Other ${index}`, product: null, share: 1, covers: [{ kind: "project", workspace: serving.box.id, project: "shop" }] } }));
+  const previews = Array.from({ length: 6 }, (_, index) =>
+    serving.person("change-set.preview", {
+      operations: [{ op: "budget.create", name: `Other ${index}`, kind: "ongoing", share: 1, rules: rules({ projects: [{ workspace: serving.box.id, project: "shop" }] }) }],
+    }),
+  );
   const all = Promise.all(previews).then(() => done.push("previews"));
   const began = performance.now();
   const run = desk.send("asks");

@@ -18,6 +18,12 @@ if [[ "${actual_version}" != "${EXPECTED_VERSION}" ]]; then
   exit 1
 fi
 
+kynes_version="$(docker run --rm --network none --entrypoint kynes "${IMAGE_REF}" --version)"
+if [[ "${kynes_version}" != kynes\ * ]]; then
+  echo "Expected kynes binary in container image, got '${kynes_version}'." >&2
+  exit 1
+fi
+
 suffix="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}-$$"
 c1="broam-smoke-1-${suffix}"
 c2="broam-smoke-2-${suffix}"

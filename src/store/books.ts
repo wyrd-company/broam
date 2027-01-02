@@ -1,4 +1,4 @@
-import type { BudgetId, FieldChanges, KnownProvider, Rules, ThreadGrant, ThreadId, WorkspaceId, WorkType } from "../interface/http-api.generated.ts";
+import type { AuditOrigin, BudgetId, ChangeSetId, FieldChanges, KnownProvider, KynesAuthority, KynesRefusal, Operation, ReservationId, Rules, ThreadGrant, ThreadGrantAuthority, ThreadId, WorkspaceId, WorkType } from "../interface/http-api.generated.ts";
 import { DAY, type Limit, type Seconds } from "../pools/types.ts";
 import type { Reservation } from "../time-reservations/schedule.ts";
 import type { Database, Row } from "./database.ts";
@@ -65,15 +65,58 @@ export interface Scheduled {
   readonly status: "pending" | "blocked";
 }
 
-/** Who did something outside of a change set. */
-export type StoredActor = { readonly kind: "broam" } | { readonly kind: "agent"; readonly workspace: string; readonly thread: string | null; readonly authority: null };
+/** Who did something, stored as JSON in `audit_event.actor_json` or `change_set.author_json` / `decided_by_json`. */
+export type StoredActor =
+  | { readonly kind: "broam" }
+  | { readonly kind: "person"; readonly issuer?: string; readonly subject?: string; readonly name: string }
+  | {
+      readonly kind: "agent";
+      readonly workspace: string;
+      readonly thread: string | null;
+      readonly authority: ThreadGrantAuthority | KynesAuthority | null;
+      readonly "kynes-refused"?: KynesRefusal;
+    };
 export interface StoredEvent {
   readonly id: string;
   readonly at: Seconds;
   readonly actor: StoredActor;
+  readonly origin?: AuditOrigin;
   readonly changeSet: string | null;
   readonly summary: string;
   readonly changes: FieldChanges;
+}
+
+export type StoredChangeSetStatus = "pending" | "applied" | "applied-with-edits" | "dismissed" | "withdrawn";
+export interface StoredChangeSet {
+  readonly id: ChangeSetId;
+  readonly revision: number;
+  readonly fingerprint: string;
+  readonly status: StoredChangeSetStatus;
+  readonly origin: "operator" | "agent";
+  readonly author: StoredActor;
+  readonly workspace: WorkspaceId | null;
+  readonly thread: ThreadId | null;
+  readonly baseRevision: number;
+  readonly supersedesChangeSetId: ChangeSetId | null;
+  readonly supersedesRevision: number | null;
+  readonly supersededBy: ChangeSetId | null;
+  readonly rationale: string;
+  readonly operations: readonly Operation[];
+  readonly createdAt: Seconds;
+  readonly updatedAt: Seconds;
+  readonly decidedAt: Seconds | null;
+  readonly decidedBy: StoredActor | null;
+  readonly decisionNote: string | null;
+}
+
+export interface StoredSubscriber {
+  readonly changeSetId: ChangeSetId;
+  readonly workspace: WorkspaceId;
+  readonly thread: ThreadId;
+  readonly pendingNotice: "withdrawn" | "revised" | null;
+  readonly wakeAttempt: number;
+  readonly notifiedAt: Seconds | null;
+  readonly nextTryAt: Seconds | null;
 }
 
 export interface ManagedType {
@@ -306,8 +349,185 @@ export class Books {
   }
 
   /** Writes down what was changed, by whom and with what was there before. */
-  addEvent({ id, at, actor, changeSet, summary, changes }: StoredEvent): void {
-    this.#db.run("INSERT INTO audit_event VALUES (?, ?, ?, ?, ?, ?, ?)", id, at, JSON.stringify(actor), actor.kind, changeSet, summary, JSON.stringify(changes));
+  addEvent({ id, at, actor, origin, changeSet, summary, changes }: StoredEvent): void {
+    const resolvedOrigin: AuditOrigin = origin ?? (actor.kind === "person" ? "operator" : actor.kind);
+    this.#db.run("INSERT INTO audit_event VALUES (?, ?, ?, ?, ?, ?, ?)", id, at, JSON.stringify(actor), resolvedOrigin, changeSet, summary, JSON.stringify(changes));
+  }
+
+  /** Reads immutable audit events, newest first. */
+  auditEvents(filter: {
+    readonly from?: Seconds;
+    readonly to?: Seconds;
+    readonly origin?: AuditOrigin;
+    readonly changeSetId?: ChangeSetId;
+    readonly since?: Seconds;
+    readonly limit?: number;
+  } = {}): (StoredEvent & { readonly origin: AuditOrigin })[] {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (filter.from !== undefined) {
+      clauses.push("at >= ?");
+      params.push(filter.from);
+    }
+    if (filter.to !== undefined) {
+      clauses.push("at < ?");
+      params.push(filter.to);
+    }
+    if (filter.since !== undefined) {
+      clauses.push("at > ?");
+      params.push(filter.since);
+    }
+    if (filter.origin !== undefined) {
+      clauses.push("origin = ?");
+      params.push(filter.origin);
+    }
+    if (filter.changeSetId !== undefined) {
+      clauses.push("change_set_id = ?");
+      params.push(filter.changeSetId);
+    }
+    const where = clauses.length === 0 ? "" : ` WHERE ${clauses.join(" AND ")}`;
+    const limit = filter.limit === undefined ? "" : ` LIMIT ${Math.max(1, Math.floor(filter.limit))}`;
+    return this.#db.all(`SELECT id, at, actor_json, origin, change_set_id, summary, diff_json FROM audit_event${where} ORDER BY at DESC, rowid DESC${limit}`, ...params).map((row) => ({
+      id: row["id"] as string,
+      at: row["at"] as number,
+      actor: JSON.parse(row["actor_json"] as string) as StoredActor,
+      origin: row["origin"] as AuditOrigin,
+      changeSet: row["change_set_id"] as string | null,
+      summary: row["summary"] as string,
+      changes: JSON.parse(row["diff_json"] as string) as FieldChanges,
+    }));
+  }
+
+  // Change sets and subscribers.
+
+  #changeSetOf(row: Row): StoredChangeSet {
+    return {
+      id: row["id"] as string,
+      revision: row["revision"] as number,
+      fingerprint: row["fingerprint"] as string,
+      status: (row["status"] as string).replaceAll("_", "-") as StoredChangeSetStatus,
+      origin: row["origin"] as "operator" | "agent",
+      author: JSON.parse(row["author_json"] as string) as StoredActor,
+      workspace: row["workspace"] as string | null,
+      thread: row["thread"] as string | null,
+      baseRevision: row["base_revision"] as number,
+      supersedesChangeSetId: row["supersedes_change_set_id"] as string | null,
+      supersedesRevision: row["supersedes_revision"] as number | null,
+      supersededBy: row["superseded_by"] as string | null,
+      rationale: row["rationale"] as string,
+      operations: JSON.parse(row["operations_json"] as string) as Operation[],
+      createdAt: row["created_at"] as number,
+      updatedAt: row["updated_at"] as number,
+      decidedAt: row["decided_at"] as number | null,
+      decidedBy: row["decided_by_json"] === null ? null : (JSON.parse(row["decided_by_json"] as string) as StoredActor),
+      decisionNote: row["decision_note"] as string | null,
+    };
+  }
+
+  changeSet(id: ChangeSetId): StoredChangeSet | null {
+    const row = this.#db.get("SELECT * FROM change_set WHERE id = ?", id);
+    return row === undefined ? null : this.#changeSetOf(row);
+  }
+
+  changeSets(status?: "pending" | "decided"): StoredChangeSet[] {
+    const where = status === "pending" ? "WHERE status = 'pending'" : status === "decided" ? "WHERE status != 'pending'" : "";
+    const order = status === "decided" ? "ORDER BY decided_at DESC, updated_at DESC, rowid DESC" : "ORDER BY created_at DESC, rowid DESC";
+    return this.#db.all(`SELECT * FROM change_set ${where} ${order}`).map((row) => this.#changeSetOf(row));
+  }
+
+  pendingByFingerprint(fingerprint: string): StoredChangeSet | null {
+    const row = this.#db.get("SELECT * FROM change_set WHERE status = 'pending' AND origin = 'agent' AND fingerprint = ? ORDER BY created_at ASC, rowid ASC LIMIT 1", fingerprint);
+    return row === undefined ? null : this.#changeSetOf(row);
+  }
+
+  addChangeSet(cs: StoredChangeSet): void {
+    this.#db.run(
+      `INSERT INTO change_set (id, revision, fingerprint, status, origin, author_json, workspace, thread, base_revision, supersedes_change_set_id, supersedes_revision, superseded_by, rationale, operations_json, created_at, updated_at, decided_at, decided_by_json, decision_note)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      cs.id, cs.revision, cs.fingerprint, cs.status, cs.origin, JSON.stringify(cs.author), cs.workspace, cs.thread, cs.baseRevision,
+      cs.supersedesChangeSetId, cs.supersedesRevision, cs.supersededBy, cs.rationale, JSON.stringify(cs.operations),
+      cs.createdAt, cs.updatedAt, cs.decidedAt, cs.decidedBy === null ? null : JSON.stringify(cs.decidedBy), cs.decisionNote,
+    );
+  }
+
+  updateChangeSet(id: ChangeSetId, patch: Partial<Pick<StoredChangeSet, "revision" | "fingerprint" | "status" | "supersededBy" | "rationale" | "operations" | "updatedAt" | "decidedAt" | "decidedBy" | "decisionNote">>): void {
+    const map: Record<string, unknown> = {
+      ...(patch.revision === undefined ? {} : { revision: patch.revision }),
+      ...(patch.fingerprint === undefined ? {} : { fingerprint: patch.fingerprint }),
+      ...(patch.status === undefined ? {} : { status: patch.status }),
+      ...(patch.supersededBy === undefined ? {} : { superseded_by: patch.supersededBy }),
+      ...(patch.rationale === undefined ? {} : { rationale: patch.rationale }),
+      ...(patch.operations === undefined ? {} : { operations_json: JSON.stringify(patch.operations) }),
+      ...(patch.updatedAt === undefined ? {} : { updated_at: patch.updatedAt }),
+      ...(patch.decidedAt === undefined ? {} : { decided_at: patch.decidedAt }),
+      ...(patch.decidedBy === undefined ? {} : { decided_by_json: patch.decidedBy === null ? null : JSON.stringify(patch.decidedBy) }),
+      ...(patch.decisionNote === undefined ? {} : { decision_note: patch.decisionNote }),
+    };
+    for (const [col, val] of Object.entries(map)) this.#db.run(`UPDATE change_set SET ${col} = ? WHERE id = ?`, val as string | number | null, id);
+  }
+
+  subscribers(changeSetId: ChangeSetId): StoredSubscriber[] {
+    return this.#db.all("SELECT * FROM change_set_subscriber WHERE change_set_id = ? ORDER BY rowid", changeSetId).map((row) => ({
+      changeSetId: row["change_set_id"] as string,
+      workspace: row["workspace"] as string,
+      thread: row["thread"] as string,
+      pendingNotice: row["pending_notice"] as "withdrawn" | "revised" | null,
+      wakeAttempt: row["wake_attempt"] as number,
+      notifiedAt: row["notified_at"] as number | null,
+      nextTryAt: row["next_try_at"] as number | null,
+    }));
+  }
+
+  addSubscriber(changeSetId: ChangeSetId, workspace: WorkspaceId, thread: ThreadId): void {
+    this.#db.run("INSERT INTO change_set_subscriber (change_set_id, workspace, thread) VALUES (?, ?, ?) ON CONFLICT DO NOTHING", changeSetId, workspace, thread);
+  }
+
+  /** Marks other subscribers with a pending notice ('withdrawn' or 'revised') so they are woken and only removed once delivered. */
+  markOtherSubscribersNotice(changeSetId: ChangeSetId, exclude: { readonly workspace: WorkspaceId; readonly thread: ThreadId }, notice: "withdrawn" | "revised", now: Seconds): void {
+    this.#db.run(
+      "UPDATE change_set_subscriber SET pending_notice = ?, wake_attempt = 0, notified_at = NULL, next_try_at = ? WHERE change_set_id = ? AND NOT (workspace = ? AND thread = ?)",
+      notice, now, changeSetId, exclude.workspace, exclude.thread,
+    );
+  }
+
+  /** Schedules all subscribers of a decided change set for immediate wakeup delivery. */
+  queueSubscribersForDecision(changeSetId: ChangeSetId, now: Seconds): void {
+    this.#db.run("UPDATE change_set_subscriber SET pending_notice = NULL, wake_attempt = 0, notified_at = NULL, next_try_at = ? WHERE change_set_id = ?", now, changeSetId);
+  }
+
+  /** Returns all subscribers that have a due wakeup (either a decided change set or a pending_notice) and have not yet been delivered. */
+  dueSubscribers(now: Seconds): (StoredSubscriber & { readonly changeSetStatus: StoredChangeSetStatus })[] {
+    return this.#db.all(
+      `SELECT s.*, c.status AS cs_status FROM change_set_subscriber s JOIN change_set c ON c.id = s.change_set_id
+       WHERE s.notified_at IS NULL AND (s.pending_notice IS NOT NULL OR c.status != 'pending') AND (s.next_try_at IS NULL OR s.next_try_at <= ?)
+       ORDER BY coalesce(s.next_try_at, 0), s.rowid`,
+      now,
+    ).map((row) => ({
+      changeSetId: row["change_set_id"] as string,
+      workspace: row["workspace"] as string,
+      thread: row["thread"] as string,
+      pendingNotice: row["pending_notice"] as "withdrawn" | "revised" | null,
+      wakeAttempt: row["wake_attempt"] as number,
+      notifiedAt: row["notified_at"] as number | null,
+      nextTryAt: row["next_try_at"] as number | null,
+      changeSetStatus: (row["cs_status"] as string).replaceAll("_", "-") as StoredChangeSetStatus,
+    }));
+  }
+
+  updateSubscriberRetry(changeSetId: ChangeSetId, workspace: WorkspaceId, thread: ThreadId, wakeAttempt: number, nextTryAt: Seconds): void {
+    this.#db.run("UPDATE change_set_subscriber SET wake_attempt = ?, next_try_at = ? WHERE change_set_id = ? AND workspace = ? AND thread = ?", wakeAttempt, nextTryAt, changeSetId, workspace, thread);
+  }
+
+  clearSubscriberNotice(changeSetId: ChangeSetId, workspace: WorkspaceId, thread: ThreadId): void {
+    this.#db.run("UPDATE change_set_subscriber SET pending_notice = NULL, wake_attempt = 0, next_try_at = NULL WHERE change_set_id = ? AND workspace = ? AND thread = ?", changeSetId, workspace, thread);
+  }
+
+  markSubscriberNotified(changeSetId: ChangeSetId, workspace: WorkspaceId, thread: ThreadId, at: Seconds): void {
+    this.#db.run("UPDATE change_set_subscriber SET pending_notice = NULL, notified_at = ?, next_try_at = NULL WHERE change_set_id = ? AND workspace = ? AND thread = ?", at, changeSetId, workspace, thread);
+  }
+
+  deleteSubscriber(changeSetId: ChangeSetId, workspace: WorkspaceId, thread: ThreadId): void {
+    this.#db.run("DELETE FROM change_set_subscriber WHERE change_set_id = ? AND workspace = ? AND thread = ?", changeSetId, workspace, thread);
   }
 
   // What was used of combined capacity.
@@ -360,6 +580,36 @@ export class Books {
     }));
   }
 
+  reservation(id: ReservationId): Reservation | null {
+    const row = this.#db.get("SELECT * FROM time_reservation WHERE id = ?", id);
+    if (row === undefined) return null;
+    return {
+      id: row["id"] as string, budget: row["budget_id"] as string, name: row["name"] as string, providers: JSON.parse(row["providers_json"] as string) as Reservation["providers"], reservedPct: row["reserved_pct"] as number,
+      tz: row["tz"] as string, durationMin: row["duration_min"] as number, releaseIdleMin: row["release_idle_min"] as number | null, enabled: row["enabled"] === 1,
+      ...(row["kind"] === "once" ? { kind: "once", startAt: row["start_at"] as number } : { kind: "recurring", days: JSON.parse(row["days_json"] as string) as number[], startLocal: row["start_local"] as string }),
+    };
+  }
+
+  upsertReservation(reservation: Reservation, at: Seconds): void {
+    this.#db.run(
+      `INSERT INTO time_reservation (id, budget_id, name, providers_json, reserved_pct, kind, tz, days_json, start_local, start_at, duration_min, release_idle_min, enabled, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET
+         budget_id = excluded.budget_id, name = excluded.name, providers_json = excluded.providers_json, reserved_pct = excluded.reserved_pct,
+         kind = excluded.kind, tz = excluded.tz, days_json = excluded.days_json, start_local = excluded.start_local, start_at = excluded.start_at,
+         duration_min = excluded.duration_min, release_idle_min = excluded.release_idle_min, enabled = excluded.enabled`,
+      reservation.id, reservation.budget, reservation.name, JSON.stringify(reservation.providers), reservation.reservedPct, reservation.kind, reservation.tz,
+      reservation.kind === "recurring" ? JSON.stringify(reservation.days) : null,
+      reservation.kind === "recurring" ? reservation.startLocal : null,
+      reservation.kind === "once" ? reservation.startAt : null,
+      reservation.durationMin, reservation.releaseIdleMin, Number(reservation.enabled), at,
+    );
+  }
+
+  deleteReservation(id: ReservationId): void {
+    this.#db.run("DELETE FROM time_reservation WHERE id = ?", id);
+  }
+
   // Types of work.
 
   workTypes(): ManagedType[] {
@@ -384,7 +634,17 @@ export class Books {
   /** Whether a limit from 0.1 holds for a type, on all pools or on one. */
   hasOldLimit = (name: WorkType): boolean => this.#has("setting WHERE value IS NOT NULL AND (name = ?1 OR substr(name, 1, length(?1) + 1) = ?1 || '@')", `share:cap:${name}`);
   renameOldLimit(before: WorkType, after: WorkType): void {
-    this.#db.run("UPDATE setting SET name = ?2 || substr(name, length(?1) + 1) WHERE name = ?1 OR substr(name, 1, length(?1) + 1) = ?1 || '@'", `share:cap:${before}`, `share:cap:${after}`);
+    const oldPrefix = `share:cap:${before}`;
+    const newPrefix = `share:cap:${after}`;
+    this.#db.run("DELETE FROM setting WHERE value IS NULL AND (name = ?1 OR substr(name, 1, length(?1) + 1) = ?1 || '@')", newPrefix);
+    this.#db.run("UPDATE setting SET name = ?2 || substr(name, length(?1) + 1) WHERE value IS NOT NULL AND (name = ?1 OR substr(name, 1, length(?1) + 1) = ?1 || '@')", oldPrefix, newPrefix);
+  }
+  endOldLimit(name: WorkType): void {
+    const prefix = `share:cap:${name}`;
+    this.#db.run("UPDATE setting SET value = NULL WHERE name = ?1 OR substr(name, 1, length(?1) + 1) = ?1 || '@'", prefix);
+  }
+  setSetting(name: string, value: unknown, change: string): void {
+    this.#db.run("INSERT INTO setting (name, value, change) VALUES (?, ?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value, change = excluded.change", name, value === null ? null : JSON.stringify(value), change);
   }
 
   // Threads.

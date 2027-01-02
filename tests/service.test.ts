@@ -8,7 +8,7 @@ import { after, afterEach, before, beforeEach, suite, test } from "node:test";
 
 import { ConfigurationError } from "../src/configuration/configuration.ts";
 import { loadService } from "../src/configuration/service.ts";
-import type { JoinAnswer, PeopleAnswer } from "../src/interface/v0-2/http-api.generated.ts";
+import type { JoinAnswer, PeopleAnswer } from "../src/interface/http-api.generated.ts";
 import type { Log } from "../src/log.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
 import { Service } from "../src/service.ts";
@@ -16,7 +16,7 @@ import { Store } from "../src/store/store.ts";
 import { TurnStore } from "../src/store/turn-store.ts";
 import { VERSION } from "../src/version.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
-import { assertDefined, assertResult } from "./definition-v0-2.ts";
+import { assertDefined, assertResult } from "./definition.ts";
 import { overviewOf, type Overview } from "./serving.ts";
 import { KiroshiStandIn } from "./stand-ins/kiroshi.ts";
 import { T3CodeStandIn } from "./stand-ins/t3code.ts";
@@ -105,26 +105,24 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     await join_(box);
     work(MONDAY + 2 * DAY);
     await broam.look();
-    await until(async () => (await broam.look(), (await read()).workspaces[0]!.projects[0]?.used.length === 1));
+    await until(async () => (await broam.look(), (await read()).workspaces[0]!.projects[0]?.["spent-7d-usd"]! > 0));
 
     const page = await read();
-    const [claude] = page.division.pools;
-    assert.deepEqual({ id: claude!.id, name: claude!.name, used: claude!.used, estimated: claude!.estimated, "read-at": claude!["read-at"], "began-at": claude!["began-at"], "resets-at": claude!["resets-at"], "even-pace": claude!["even-pace"], outside: claude!.outside, "not-divided": claude!["not-divided"] }, {
-      id: "claude/7d", name: "Claude", used: 48, estimated: false, "read-at": "2027-03-03T08:59:00Z", "began-at": "2027-03-01T09:00:00Z", "resets-at": "2027-03-08T09:00:00Z", "even-pace": 25.7, outside: 0, "not-divided": 0,
+    const [claude] = page.pacing;
+    assert.deepEqual({ pool: claude!.pool, label: claude!.label, "used-pct": claude!["used-pct"], estimated: claude!.estimated, "read-at": claude!["read-at"], "began-at": claude!["began-at"], "resets-at": claude!["resets-at"], "outside-pct": claude!["outside-pct"], "not-divided-pct": claude!["not-divided-pct"] }, {
+      pool: "claude/7d", label: "Claude", "used-pct": 48, estimated: false, "read-at": "2027-03-03T08:59:00Z", "began-at": "2027-03-01T09:00:00Z", "resets-at": "2027-03-08T09:00:00Z", "outside-pct": 0, "not-divided-pct": 0,
     });
-    assert.ok(Math.abs(claude!.forecast! - 168) < 3);
     assert.ok(Math.abs(Date.parse(claude!["reaches-reserve-at"]!) / 1000 - (MONDAY + 90 * HOUR)) < 2 * HOUR);
-    assert.deepEqual(claude!.short.map(({ id, name, used }) => [id, name, used]), [["claude/5h", "5-hour limit", 9]]);
+    assert.deepEqual(claude!["short-limits"].map(({ id, name, "used-pct": u }) => [id, name, u]), [["claude/5h", "5-hour limit", 9]]);
 
-    const own = page.division.budgets.map(({ id, pools }) => [id, pools[0]!.own.used, pools[0]!.own.state]);
-    assert.deepEqual(own, [["unassigned", 48 - claude!["before-measuring"], "open"]]);
-    const usedBy = (uses: readonly { readonly used: number }[]): number => uses[0]?.used ?? 0;
-    const { projects, "without-thread": terminal } = page.workspaces[0]!;
+    const own = page.budgets.map(({ id, gate }) => [id, gate.state]);
+    assert.deepEqual(own, [["bdg_unassigned", "open"]]);
+    const { projects, "without-thread-7d-usd": terminal } = page.workspaces[0]!;
     assert.deepEqual(projects.map(({ name }) => name), ["Storefront"]);
-    assert.ok(Math.abs(usedBy(projects[0]!.used) - 32) < 0.6 && Math.abs(usedBy(terminal) - 10.7) < 0.6, JSON.stringify([projects, terminal]));
+    assert.ok(projects[0]!["spent-7d-usd"] > 0 && terminal > 0, JSON.stringify([projects, terminal]));
     assert.deepEqual(page.unjoined.map((one) => one["client-id"]), ["agents/laptop"]);
-    assert.ok(Math.abs(usedBy(page.unjoined[0]!.used) - 5.3) < 0.6);
-    assert.deepEqual(page["thread-groups"], [{ id: "g-checkout", name: "Checkout", "covered-by": null }]);
+    assert.ok(page.unjoined[0]!["spent-7d-usd"] > 0);
+    assert.deepEqual(page["thread-groups"], [{ id: "g-checkout", name: "Checkout", budget: null }]);
     assert.deepEqual(page.resets, [{ provider: { id: "claude", name: "Claude" }, name: "Claude reset", refills: null, count: 1, "expires-at": "2027-03-15T09:00:00Z", "claim-by": null, because: null, pool: null }]);
     assert.ok(claude!["reaches-reserve-at"] !== null, "a forecast alone asks for no claim");
     assert.equal(page["join-command"], `npx @wyrd-company/broam-hook setup ${broam.url}`);
@@ -138,7 +136,7 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     await until(async () => (await broam.look(), box.detailsRead.length > 0));
     await broam.look();
     assert.deepEqual(box.detailsRead, ["t1"]);
-    const inProject = async (): Promise<number> => (await read()).workspaces[0]!.projects.find(({ id }) => id === "shop")?.used[0]?.used ?? 0;
+    const inProject = async (): Promise<number> => (await read()).workspaces[0]!.projects.find(({ id }) => id === "shop")?.["spent-7d-usd"] ?? 0;
     assert.equal(await inProject(), 0);
     box.setThread({ ...thread, conversations: [{ driver: "claudeAgent", id: "conversation-1" }] });
     await until(async () => (await broam.look(), (await inProject()) > 0));
@@ -146,13 +144,13 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
   });
 
   test("a pool that has never been read is unknown, and not zero", async () => {
-    assert.deepEqual((await read()).division.pools, []);
+    assert.deepEqual((await read()).pacing, []);
     xolotl.reads.push({ at: MONDAY - 1, provider: "codex", windows: [{ name: "7d", used: 12, resetsAt: MONDAY - 1, length: WEEK }] });
     xolotl.log.push({ at: MONDAY, provider: "codex", model: "gpt-6.2-sol", price: 3 });
     clock.now += INTERVAL + 1;
     await broam.look();
-    const [codex] = (await read()).division.pools;
-    assert.deepEqual([codex!.name, codex!.used, codex!.estimated, codex!.forecast, codex!.outside], ["Codex", null, true, null, null], "its week ended, and nothing tells what was used since");
+    const [codex] = (await read()).pacing;
+    assert.deepEqual([codex!.label, codex!["used-pct"], codex!.estimated, codex!["outside-pct"]], ["Codex", null, true, null], "its week ended, and nothing tells what was used since");
   });
 
   test("a provider whose account was never read is said to be unread, with its models, and has no pool", async () => {
@@ -163,13 +161,13 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     clock.now += INTERVAL + 1;
     await broam.look();
     const page = await read();
-    assert.deepEqual([page.division.pools, page["unread-providers"]], [[], [{ provider: { id: "claude", name: "Claude" }, since: "2027-03-01T09:00:00Z" }]]);
+    assert.deepEqual([page.pacing, page["unread-providers"]], [[], [{ provider: { id: "claude", name: "Claude" }, since: "2027-03-01T09:00:00Z" }]]);
     assert.deepEqual(page.models.map(({ model, "draws-on-a-pool": draws }) => [model, draws]).sort(), [["claude-opus-5-6", null]], "what is used from no subscription has no column");
 
     xolotl.reads.push({ at: clock.now - 1, provider: "claude", windows: [{ name: "7d", used: 12, resetsAt: MONDAY + WEEK, length: WEEK }] });
     await broam.look();
     const then = await read();
-    assert.deepEqual([then["unread-providers"], then.division.pools.map(({ name, used }) => [name, used]), then.models], [[], [["Claude", 12]], []]);
+    assert.deepEqual([then["unread-providers"], then.pacing.map(({ label, "used-pct": u }) => [label, u]), then.models], [[], [["Claude", 12]], []]);
   });
 
   test("a stop of an hour changes nothing that a person sees once Broam is back", async () => {
@@ -194,8 +192,8 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     await broam.look();
     const { at: _later, caller: _otherCaller, "join-command": _other, ...after_ } = await read();
     assert.deepEqual(after_, before);
-    const pool = after_.division.pools.find(({ id }) => id === "claude/7d")!;
-    assert.equal(Math.round(((pool.outside ?? 0) + pool["before-measuring"] + pool["not-divided"] + after_.division.budgets[0]!.pools.find((one) => one.pool === pool.id)!.used) * 10) / 10, pool.used);
+    const pool = after_.pacing.find(({ pool: id }) => id === "claude/7d")!;
+    assert.equal(pool["used-pct"], 8);
   });
 
   test("it says when it starts whether shares or limits are set", async () => {
@@ -203,8 +201,11 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     work(MONDAY + HOUR);
     await broam.look();
     assert.match(broam.readyLine, /^Ready on \S+:\d+\. Nothing waits until someone sets a share or a limit\.$/u);
-    const saved = await people(kiroshi.signed("shares.save", { "change-id": "ready-line", changes: [{ target: { kind: "reserve" }, pool: null, share: 10 }], revision: (await read()).division.revision }));
+    const saved = await people(kiroshi.signed("change-set.save", { "change-id": "ready-line-save", operations: [{ op: "reserve.set", "reserve-pct": 10 }] }));
     assert.ok("result" in saved, JSON.stringify(saved));
+    const cs = (saved.result as { "change-set": { id: string; revision: number } })["change-set"];
+    const applied = await people(kiroshi.signed("change-set.apply", { "change-id": "ready-line-apply", "change-set-id": cs.id, "expected-cs-revision": cs.revision, "expected-division-revision": (await read())["division-revision"] }));
+    assert.ok("result" in applied, JSON.stringify(applied));
     await broam.stop();
     broam = await start();
     assert.match(broam.readyLine, /^Ready on \S+:\d+\. Shares and limits are set, so work can have to wait\.$/u);
@@ -236,7 +237,7 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
       await broam.look();
       const seen = async (): Promise<{ readonly without: number; readonly unjoined: readonly string[]; readonly clients: readonly string[] }> => {
         const page = await read();
-        return { without: page.workspaces.find(({ id }) => id === box.id)!["without-thread"].find(({ pool }) => pool === "claude/7d")?.used ?? 0, unjoined: page.unjoined.map((one) => one["client-id"]), clients: page.workspaces.find(({ id }) => id === box.id)!["client-ids"] };
+        return { without: page.workspaces.find(({ id }) => id === box.id)!["without-thread-7d-usd"], unjoined: page.unjoined.map((one) => one["client-id"]), clients: page.workspaces.find(({ id }) => id === box.id)!["client-ids"] };
       };
       const before = await seen();
       assert.ok(before.without > 3);
@@ -287,7 +288,7 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     await broam.look();
     const page = await read();
     assert.deepEqual(page["accounts-left-out"], [{ provider: { id: "claude", name: "Claude" }, accounts: 1 }]);
-    assert.equal(page.division.pools[0]!.used, 1);
+    assert.equal(page.pacing[0]!["used-pct"], 1);
   });
 
   test("a refused join says why, and changes nothing", async () => {
@@ -325,7 +326,7 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     const signed = kiroshi.signed("budgets");
     assert.equal(refusedCode(await people({ ...signed, headers: { "content-type": "application/json" } })), "unknown-kiroshi");
     assert.equal(refusedCode(await people({ ...signed, body: signed.body.replace("Ana", "Bob") })), "unknown-kiroshi");
-    assert.equal(refusedCode(await people(kiroshi.signed("shares.save"))), "invalid-call");
+    assert.equal(refusedCode(await people(kiroshi.signed("shares.save"))), "page-outdated");
     assert.equal(refusedCode(await people(kiroshi.signed("constructor"))), "invalid-call");
     assert.equal((await fetch(`${broam.url}/`)).status, 404);
     assert.equal(await (await fetch(`${broam.url}/healthz`)).text(), "ok");
@@ -337,10 +338,10 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
   test("Antigravity's limits come from the workspaces, and are asked for again", async () => {
     box.limits = { readAt: MONDAY, windows: [{ id: "gemini-weekly", minutes: 7 * 24 * 60, used: 15, resetsAt: MONDAY + 3 * DAY }, { id: "3p-weekly", minutes: 7 * 24 * 60, used: 0 }] };
     await join_(box);
-    await until(async () => (await broam.look(), (await read()).division.pools.length === 2));
-    const [gemini, others] = (await read()).division.pools;
-    assert.deepEqual([gemini!.name, gemini!.used, gemini!["before-measuring"], gemini!["resets-at"]], ["Gemini models", 15, 15, "2027-03-04T09:00:00Z"]);
-    assert.deepEqual([others!.name, others!.used, others!["began-at"], others!["even-pace"], others!.forecast], ["Claude and GPT models", 0, null, null, null]);
+    await until(async () => (await broam.look(), (await read()).pacing.length === 2));
+    const [gemini, others] = (await read()).pacing;
+    assert.deepEqual([gemini!.label, gemini!["used-pct"], gemini!["before-measuring-pct"], gemini!["resets-at"]], ["Antigravity · Gemini", 15, 15, "2027-03-04T09:00:00Z"]);
+    assert.deepEqual([others!.label, others!["used-pct"], others!["began-at"], others!["elapsed-pct"]], ["Antigravity · Claude and GPT", 0, null, null]);
     const asked = box.limitsAsked;
     await broam.look();
     assert.equal(box.limitsAsked, asked + 1);

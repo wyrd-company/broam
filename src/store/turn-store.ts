@@ -1119,6 +1119,11 @@ export class TurnStore {
       this.#db.run("DELETE FROM hold WHERE state = 'gone' AND workspace = ?", workspace);
     });
   }
+
+  /** Updates starts whose stored `work_type` matches a renamed managed work type. */
+  renameWorkType(before: string, after: string): void {
+    this.#db.run("UPDATE start SET work_type = ? WHERE work_type = ?", after, before);
+  }
 }
 
 const maxDefined = (a: number | undefined, b: number | undefined): number | undefined => (a !== undefined && b !== undefined ? Math.max(a, b) : (a ?? b));

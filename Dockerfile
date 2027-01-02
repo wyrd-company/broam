@@ -12,6 +12,12 @@ RUN npm install --global --allow-scripts=pnpm "$(node -p 'require("./package.jso
       node -e 'const fs=require("node:fs");const m=JSON.parse(fs.readFileSync("package.json","utf8"));m.version=process.argv[1];fs.writeFileSync("package.json",`${JSON.stringify(m,null,2)}\n`);' "${BROAM_VERSION}"; \
     fi
 
+FROM --platform=$BUILDPLATFORM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS kynes
+ARG TARGETARCH
+WORKDIR /tmp
+COPY scripts/install-kynes.mjs ./install-kynes.mjs
+RUN KYNES_PLATFORM=linux KYNES_ARCH="${TARGETARCH}" node ./install-kynes.mjs /usr/local/bin/kynes
+
 FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
 ARG BROAM_VERSION=""
 ARG BROAM_REVISION=""
@@ -30,6 +36,7 @@ RUN groupadd --gid 10001 broam \
     && chmod 0700 /data
 
 WORKDIR /app
+COPY --from=kynes /usr/local/bin/kynes /usr/local/bin/kynes
 COPY --from=deps /app/package.json ./package.json
 COPY --from=deps /app/node_modules ./node_modules
 COPY src ./src

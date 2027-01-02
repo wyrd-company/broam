@@ -167,7 +167,7 @@ export class Attributions {
   /** What a start counts for now, by what it says of its thread and by what is known of that already. */
   ofStart(workspace: WorkspaceId, start: StartFacts): Counted {
     const known = start.thread === null ? NO_FACTS : this.#factsOf(workspace, start.thread);
-    const project = start.project ?? known.project;
+    const project = known.project ?? start.project;
     const owner = start.owner === null ? null : (this.#places.pathOf(start.owner) ?? (this.#byId.has(start.owner) ? start.owner : null));
     const facts: ThreadFacts = {
       ...known,

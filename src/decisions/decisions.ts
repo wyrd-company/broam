@@ -2,8 +2,8 @@ import type { ActiveOverride } from "../allowances/overrides.ts";
 import { isReleasedTo, mayUse, type OpenRelease } from "../allowances/releases.ts";
 import { UNASSIGNED } from "../budgets/division.ts";
 import { isUsedUp, NEARLY } from "../budgets/payments.ts";
-import type { BudgetId, WorkspaceId } from "../interface/http-api.generated.ts";
-import type { Blocker, Gate, KnownProvider, PoolId, Reopening, StartId, Time, WorkType } from "../interface/v0-2/http-api.generated.ts";
+import type { Blocker, BudgetId, KnownProvider, PoolId, Reopening, ReservationId, StartId, Time, WorkspaceId, WorkType } from "../interface/http-api.generated.ts";
+import type { Gate } from "../interface/v0-2/http-api.generated.ts";
 import { typeName } from "../labels/labels.ts";
 import { drawsOn, fullNameOf, isShortOf, itsOf, kindOf, nameOf, outerOf, startsWithItsOf, windowNameOf, type Corrections } from "../pools/limits.ts";
 import { DAY, HOUR, type Limit, type Seconds } from "../pools/types.ts";
@@ -202,8 +202,8 @@ function onPool(pool: PoolNow, standing: Stands, asked: Asked, overrides: readon
   const { limit, kind, used, types } = pool;
   const { reserve } = standing.combined;
   const reasons: Reason[] = [];
-  const add = (blocker: Blocker["kind"], text: string, clears = resetOf(pool)): void => {
-    reasons.push({ blocker: { kind: blocker, text: clears?.expected === true ? `${text}, and a reset is expected before its own` : text, pool: pool.id }, clears });
+  const add = (blocker: Blocker["kind"], text: string, clears = resetOf(pool), reservation: ReservationId | null = null): void => {
+    reasons.push({ blocker: { kind: blocker, text: clears?.expected === true ? `${text}, and a reset is expected before its own` : text, pool: pool.id, reservation }, clears });
   };
   const isOverridden = overrides.length > 0;
   const isFull = used !== null && used >= 100 && pool.resetsAt !== null;
@@ -221,8 +221,7 @@ function onPool(pool: PoolNow, standing: Stands, asked: Asked, overrides: readon
     else if (check.holdings.length > 0 && used < SHORT_CEILING) {
       const { reservation, window } = check.holdings[0]!;
       const whose = standing.combined.budgets.get(reservation.budget)?.name ?? standing.combined.parts.get(reservation.budget)?.name ?? reservation.name;
-      // The routes of 0.2 know it as the short limit that it is on. `crosses` says which reservation an override would have to confirm.
-      add("short-pool", `${startsWithItsOf(limit, windowNameOf(limit))} reserves ${tenth(check.reservedPct)} remaining for ${whose} until ${clock(window.until)}`, check.recheckAt === null ? resetOf(pool) : written(check.recheckAt, true));
+      add("time-reservation", `${startsWithItsOf(limit, windowNameOf(limit))} reserves ${tenth(check.reservedPct)} remaining for ${whose} until ${clock(window.until)}`, check.recheckAt === null ? resetOf(pool) : written(check.recheckAt, true), reservation.id);
     } else if (used >= SHORT_CEILING) add("short-pool", `${startsWithItsOf(limit, windowNameOf(limit))} is nearly full, at ${tenth(used)}`);
     // What starts have set aside fills the rest of it.
     else add("short-pool", `What is set aside for other starts fills ${itsOf(limit, windowNameOf(limit))}, which is at ${tenth(used)}`, check.recheckAt === null ? resetOf(pool) : written(check.recheckAt, true));
@@ -237,17 +236,17 @@ function onPool(pool: PoolNow, standing: Stands, asked: Asked, overrides: readon
   }
   const type = asked["work-type"];
   const old = type === null ? undefined : types.get(type);
-  if (!isOverridden && old?.cap != null && isUsedUp({ share: old.cap, ordinary: old.used })) add("type-cap", old.cap === 0 ? `${typeName(type!)} has no share of ${itsOf(limit, "week")}` : `${typeName(type!)} has used its ${tenth(old.cap)} of ${itsOf(limit, "week")}`);
+  if (!isOverridden && old?.cap != null && isUsedUp({ share: old.cap, ordinary: old.used })) add("old-limit", old.cap === 0 ? `${typeName(type!)} has no share of ${itsOf(limit, "week")}` : `${typeName(type!)} has used its ${tenth(old.cap)} of ${itsOf(limit, "week")}`);
   return { reasons };
 }
 
-/** Everything of combined capacity that blocks some work of a budget. None of it is about a provider, so `pool` only says where it was asked. */
-function onBudget(standing: Stands, stand: Stand, asked: Pick<Asked, "budget" | "slice" | "isStart" | "isAutomation" | "startId" | "thread" | "run" | "messageId">, pool: PoolId): Reason[] {
+/** Everything of combined capacity that blocks some work of a budget. None of it is about a provider. */
+function onBudget(standing: Stands, stand: Stand, asked: Pick<Asked, "budget" | "slice" | "isStart" | "isAutomation" | "startId" | "thread" | "run" | "messageId">): Reason[] {
   const { combined } = standing;
   const { budget, slice } = asked;
   const own = combined.budgets.get(budget);
   const reasons: Reason[] = [];
-  const add = (kind: Blocker["kind"], text: string, opensAt: Seconds | null): void => void reasons.push({ blocker: { kind, text, pool }, clears: opensAt === null ? null : written(opensAt, true) });
+  const add = (kind: Blocker["kind"], text: string, opensAt: Seconds | null): void => void reasons.push({ blocker: { kind, text, pool: null, reservation: null }, clears: opensAt === null ? null : written(opensAt, true) });
   if (!stand.isOpen(budget, standing.claims.some((claim) => claim.isReservation === true && ownClaims(asked)(claim)))) {
     const who = workFor(combined, budget);
     add("budget", own === undefined || own.share <= 0 ? `${who} has no rolling share` : `${who} has used its ${tenth(own.share)} rolling share`, own?.opensAt ?? null);
@@ -312,7 +311,7 @@ export function decide(standing: Stands, asked: Asked, corrections: Corrections)
   const windfall = week === null ? undefined : combined.windfalls.get(week.id);
   const isFree = overrides.length > 0 || (windfall !== undefined && windfall.expiring + windfall.refill > NEARLY);
   const isCovered = isFree || release !== null;
-  const reasons = [...limits.flatMap((one) => one.reasons), ...(isCovered ? [] : onBudget(standing, stand, asked, week?.id ?? drawn[0]?.id ?? `${provider}/7d`))];
+  const reasons = [...limits.flatMap((one) => one.reasons), ...(isCovered ? [] : onBudget(standing, stand, asked))];
 
   const crosses = limits.find((one) => one.crosses !== undefined)?.crosses;
   const more = { budget, overrides, ...(stand.isNarrowed(budget) ? { isNarrowed: true } : {}), ...(crosses === undefined ? {} : { crosses }) };
@@ -360,26 +359,26 @@ export function leftForStart({ id, used }: PoolNow, { combined, claims }: Pick<S
 }
 
 /** The gate of a budget on combined capacity, for every provider alike. */
-export function budgetGate(standing: Stands, budget: BudgetId): Pick<Gate, "state" | "reasons" | "reopens"> & Pick<Decision, "atLatest"> {
+export function budgetGate(standing: Stands, budget: BudgetId): { readonly state: "open" | "narrowed" | "closed"; readonly reasons: readonly Blocker[]; readonly reopens: Reopening | null } & Pick<Decision, "atLatest"> {
   const { combined, claims, isLimited } = standing;
   if (!isLimited) return { state: "open", reasons: [], reopens: null };
   const stand = new Stand(combined, claims);
-  const reasons = onBudget(standing, stand, { budget }, "");
+  const reasons = onBudget(standing, stand, { budget });
   if (reasons.length > 0) return { state: "closed", ...decided(reasons, standing) };
   if (!stand.isNarrowed(budget)) return { state: "open", reasons: [], reopens: null };
-  return { state: "narrowed", reasons: [{ kind: "narrowed", text: `${workFor(combined, budget)} is narrowed to one automated run at a time`, pool: "" }], reopens: null };
+  return { state: "narrowed", reasons: [{ kind: "narrowed", text: `${workFor(combined, budget)} is narrowed to one automated run at a time`, pool: null, reservation: null }], reopens: null };
 }
 /** The gate of a sub-slice, beside which its work needs that of its budget. */
-export function partGate(standing: Stands, slice: BudgetId): Pick<Gate, "state" | "reasons" | "reopens"> {
+export function partGate(standing: Stands, slice: BudgetId): { readonly state: "open" | "narrowed" | "closed"; readonly reasons: readonly Blocker[]; readonly reopens: Reopening | null } {
   const { combined, claims, isLimited } = standing;
   const part = combined.parts.get(slice)!;
-  const reasons = isLimited ? onBudget(standing, new Stand(combined, claims), { budget: part.parent, slice }, "").filter(({ blocker }) => blocker.kind === "sub-slice") : [];
+  const reasons = isLimited ? onBudget(standing, new Stand(combined, claims), { budget: part.parent, slice }).filter(({ blocker }) => blocker.kind === "sub-slice") : [];
   return reasons.length === 0 ? { state: "open", reasons: [], reopens: null } : { state: "closed", ...decided(reasons, standing) };
 }
 /** How many points before a limit stops ordinary work it counts as scarce. */
 export const SCARCE = 5;
 /** Whether a provider's limit lets ordinary work through, whichever budget it is of. What a reservation keeps is not in it. A narrowed one still lets everything through, and says that it will not for long. */
-export function guardOf(standing: Stands, pool: PoolNow): Pick<Gate, "state" | "reasons" | "reopens"> {
+export function guardOf(standing: Stands, pool: PoolNow): { readonly state: "open" | "narrowed" | "closed"; readonly reasons: readonly Blocker[]; readonly reopens: Reopening | null } {
   if (!standing.isLimited || !canBlock(pool)) return { state: "open", reasons: [], reopens: null };
   const asked: Asked = { budget: "", "work-type": null, provider: pool.limit.provider, model: null, isHeld: true };
   const { reasons } = onPool(pool, { ...standing, reservations: [] }, asked, [], () => 0);
@@ -388,7 +387,7 @@ export function guardOf(standing: Stands, pool: PoolNow): Pick<Gate, "state" | "
   const [closesAt, what] = kind === "short" ? [SHORT_CEILING, tenth(SHORT_CEILING)] : [100 - standing.combined.reserve, standing.combined.reserve > 0 ? `its reserve, ${tenth(standing.combined.reserve)}` : "its end"];
   if (used === null || used < closesAt - SCARCE) return { state: "open", reasons: [], reopens: null };
   const name = kind === "short" ? startsWithItsOf(limit, windowNameOf(limit)) : nameOf(limit) === fullNameOf(limit) ? nameOf(limit) : startsWithItsOf(limit, "week");
-  return { state: "narrowed", reasons: [{ kind: kind === "short" ? "short-pool" : "reserve", text: `${name} is within ${SCARCE} points of ${what}`, pool: pool.id }], reopens: null };
+  return { state: "narrowed", reasons: [{ kind: kind === "short" ? "short-pool" : "reserve", text: `${name} is within ${SCARCE} points of ${what}`, pool: pool.id, reservation: null }], reopens: null };
 }
 
 /** The gate of a budget on a weekly pool, as 0.2 speaks of one: closed while either of the two gates is that its work on this limit meets. `budget` is the budget's path. */
@@ -396,7 +395,7 @@ export function gateOf(standing: Stands, budget: string, id: PoolId): Gate {
   const own = budgetGate(standing, budgetOfPath(standing.combined, budget));
   const guard = guardOf(standing, standing.pools.get(id)!);
   const closed = [guard, own].filter(({ state }) => state === "closed");
-  const here = (reasons: readonly Blocker[]): Blocker[] => reasons.map((reason) => ({ ...reason, pool: id }));
+  const here = (reasons: readonly Blocker[]): Gate["reasons"] => reasons.map(({ kind, text }) => ({ kind: kind === "old-limit" ? "type-cap" : kind === "time-reservation" ? "short-pool" : kind, text, pool: id }));
   if (closed.length > 0) {
     // 0.2 knows a time for every closed gate. Where there is none, it is when it is worth another look at the latest.
     const { resetsAt } = standing.pools.get(id)!;

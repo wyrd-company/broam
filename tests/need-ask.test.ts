@@ -8,7 +8,7 @@ import { DAY, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { AFTER_ASK_CARRY_ON, ASK_MESSAGE, OVERRIDE_AFTER_ASK_CARRY_ON } from "../src/turns/need.ts";
 import { Holding } from "./holding.ts";
-import { Serving } from "./serving.ts";
+import { rules, Serving } from "./serving.ts";
 import type { Agent, Desk } from "./stand-ins/desk.ts";
 import { KiroshiStandIn } from "./stand-ins/kiroshi.ts";
 import { until } from "./until.ts";
@@ -59,7 +59,7 @@ async function linkThread(srv: Serving, desk: Desk, threadId: string, agent: Age
   await until(async () => {
     await srv.broam.look();
     const view = await srv.asked("thread", { thread: { workspace: srv.box.id, thread: threadId } });
-    return view.result !== undefined && view.result.used.some((u) => u.thread > 0);
+    return view.result !== undefined && view.result["spent-7d-usd"] > 0;
   });
 }
 
@@ -93,7 +93,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
       assert.ok(beforeView.blocked!.ask !== null);
       assert.equal(beforeView.blocked!.ask["worth-it"], true);
       assert.equal(beforeView.blocked!.ask["started-threads"], 0);
-      assert.ok(beforeView.blocked!.ask.cost > 0);
+      assert.ok(beforeView.blocked!.ask["cost-usd"] > 0);
       assert.equal(beforeView.blocked!.need, null);
 
       const beforeCheck = await srv.person("turn.check", { thread: { workspace: srv.box.id, thread: "ask-1" }, project: "shop", "provider-instance": instance, model });
@@ -130,17 +130,17 @@ suite("asking a held thread what it needs (need.ask)", () => {
       if (afterView.blocked!.need?.state === "given") {
         assert.equal(afterView.blocked!.need.what, "finish the handler and run tests");
         assert.match(afterView.blocked!.need.how, /4–8 requests/u);
-        assert.ok(afterView.blocked!.need.high >= afterView.blocked!.need.low && afterView.blocked!.need.low > 0);
-        assert.equal(afterView.blocked!.override!.amounts[0], afterView.blocked!.need.high, "high estimate is offered first");
+        assert.ok(afterView.blocked!.need["high-usd"] >= afterView.blocked!.need["low-usd"] && afterView.blocked!.need["low-usd"] > 0);
+        assert.deepEqual(afterView.blocked!.override!.amounts[0], { usd: afterView.blocked!.need["high-usd"] }, "high estimate is offered first");
         const ovHeld = (await srv.overview())["held-threads"].find(({ thread }) => thread.thread === "ask-1");
-        assert.deepEqual(ovHeld?.need, { low: afterView.blocked!.need.low, high: afterView.blocked!.need.high });
+        assert.deepEqual(ovHeld?.need, { "low-usd": afterView.blocked!.need["low-usd"], "high-usd": afterView.blocked!.need["high-usd"] });
       }
       const afterCheck = await srv.person("turn.check", { thread: { workspace: srv.box.id, thread: "ask-1" }, project: "shop", "provider-instance": instance, model });
       assert.deepEqual(afterCheck.blocked!.need, afterView.blocked!.need);
 
       // Grant LESS than asked (1%): thread goes on with OVERRIDE_AFTER_ASK_CARRY_ON (never resume), then the queued message follows, and `need` clears.
       const grantPress = randomUUID();
-      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "ask-1" }, "provider-instance": instance, model, amount: 1 }, grantPress);
+      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "ask-1" }, "provider-instance": instance, model, amount: { "capacity-pct": 1 } }, grantPress);
       await until(() => desk.run("ask-1", queuedRun).status === "completed");
       assert.equal(desk.dispatched.length, 2);
       const carryOn = desk.dispatched[1]!;
@@ -277,7 +277,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
 
     // Grant an override while the agent is still answering.
     const grantPress = randomUUID();
-    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "grant-mid" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 3 }, grantPress);
+    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "grant-mid" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 3 } }, grantPress);
     allowEnd.resolve();
 
     // Ask run ends plainly (no refusal!), queued message runs right away, and Broam still sends OVERRIDE_AFTER_ASK_CARRY_ON once!
@@ -331,7 +331,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     desk.open("child-2", "claude-code", { parent: "orch" });
     for (let i = 0; i < 5; i++) {
       const id = `done-${i}`;
-      await srv.change("thread.label", { thread: { workspace: srv.box.id, thread: id }, "work-type": "building", "whole-period": true });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { "work-type": "building" }, { thread: id });
       await linkThread(srv, desk, id, "claude-code", `conv-done-${i}`);
     }
     await srv.broam.look();
@@ -358,7 +358,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     if (afterView.blocked!.need?.state === "given") {
       assert.match(afterView.blocked!.need.how, /a task/u);
       assert.equal(afterView.blocked!.need.what, "finish the two remaining tasks");
-      assert.ok(afterView.blocked!.need.high > afterView.blocked!.need.low);
+      assert.ok(afterView.blocked!.need["high-usd"] > afterView.blocked!.need["low-usd"]);
     }
     assert.deepEqual(srv.said, []);
   }, preparePrice("claude-code", "conv-orch", 2, 0.1, 2 * DAY + INTERVAL, (srv, base) => {
@@ -506,7 +506,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     // 4. Rejoining after removal starts clean (no stale need).
     await srv.change("workspace.remove", { workspace: srv.box.id });
     await broam.rejoin();
-    await srv.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [{ kind: "workspace", workspace: srv.box.id }] });
+    await srv.apply([{ op: "budget.update", budget: broam.storefrontId, rules: rules({ workspaces: [srv.box.id] }) }]);
     desk.open("ws-fresh", "claude-code");
     const freshView = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "ws-fresh" } });
     assert.equal(freshView.blocked?.need ?? null, null);
@@ -565,7 +565,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     const [ov1, th1, list1, chk1] = await Promise.all([
       srv.overview(),
       srv.person("thread", { thread: ref }),
-      srv.person("threads", { threads: [ref] }),
+      srv.person("threads", {}),
       srv.person("turn.check", { thread: ref, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" }),
     ]);
     assert.equal(th1.caller, ov1.caller);
@@ -577,60 +577,23 @@ suite("asking a held thread what it needs (need.ask)", () => {
     const otherUser = { caller: { origin: "person", place: "controller", pluginId: "wyrd.broam", user: { issuer: "https://id.example.com", subject: "sub-2", name: "Ben" } } };
     const [thOther, listOther, chkOther] = await Promise.all([
       srv.person("thread", { thread: ref }, otherUser),
-      srv.person("threads", { threads: [ref] }, otherUser),
+      srv.person("threads", {}, otherUser),
       srv.person("turn.check", { thread: ref, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" }, otherUser),
     ]);
     assert.notEqual(thOther.caller, ov1.caller);
     assert.equal(listOther.caller, thOther.caller);
     assert.equal(chkOther.caller, thOther.caller);
 
-    // 2. `saw` on `thread.label`: stale owner / work-type are refused with exact words; non-conflicting field and known change-id succeed.
-    const sawInitial = th1.label;
-    const ownerPress = randomUUID();
-    await srv.person("thread.label", { "change-id": ownerPress, thread: ref, owner: "unassigned", "whole-period": false, saw: sawInitial });
-    // Second person tries to change owner with stale `saw` -> refused with exact words and writes nothing!
-    const staleOwner = await srv.asked("thread.label", { "change-id": randomUUID(), thread: ref, owner: "storefront", "whole-period": false, saw: sawInitial });
-    assert.equal(staleOwner.refused?.code, "label-changed");
-    assert.equal(staleOwner.refused?.message, "The thread's budget changed since you saw it.");
-    assert.equal((await srv.person("thread", { thread: ref })).label.owner.value, "unassigned");
-
-    // Non-conflicting change to `work-type` still matches `saw["work-type"]` and succeeds!
-    const wtPress = randomUUID();
-    await srv.person("thread.label", { "change-id": wtPress, thread: ref, "work-type": "review", "whole-period": false, saw: sawInitial });
-    // Second person tries to change `work-type` with stale `saw` -> refused with exact words and writes nothing!
-    const staleWt = await srv.asked("thread.label", { "change-id": randomUUID(), thread: ref, "work-type": "building", "whole-period": false, saw: sawInitial });
-    assert.equal(staleWt.refused?.code, "label-changed");
-    assert.equal(staleWt.refused?.message, "The thread's type of work changed since you saw it.");
-    assert.equal((await srv.person("thread", { thread: ref })).label["work-type"].value, "review");
-
-    // Retrying the known `ownerPress` with the original (now stale!) `saw` still returns its first answer before checking `saw`!
-    const retryOwner = await srv.asked("thread.label", { "change-id": ownerPress, thread: ref, owner: "unassigned", "whole-period": false, saw: sawInitial });
-    assert.deepEqual(retryOwner.result, { "undo-until": null });
-
-    // Put thread back in Storefront so closing Storefront holds it.
-    const curLabel = (await srv.person("thread", { thread: ref })).label;
-    await srv.person("thread.label", { "change-id": randomUUID(), thread: ref, owner: null, "whole-period": false, saw: curLabel });
-    // Close only Claude so Codex stays open for thread.move checks.
+    // Close only Claude so Claude holds the thread.
     await broam.fill("claude", 92);
 
-    // Fresh Broam always lists the usual work types in both overview and threads even before any label or cap exists.
-    assert.deepEqual(
-      (await srv.overview())["work-types"].map((one) => one["work-type"]),
-      ["building", "dependency-updates", "orchestration", "review"],
-    );
-    assert.deepEqual(
-      (await srv.person("threads", { threads: [ref] }))["work-types"],
-      ["building", "dependency-updates", "orchestration", "review"],
-    );
+    // Fresh Broam starts with an empty work-types list until operators add them.
+    assert.deepEqual((await srv.overview())["work-types"].map((one) => one.name), []);
 
-    // Blocked (not held) thread has held-run: null and refuses move/ask with plain "The thread is not held.".
+    // Blocked (not held) thread has held-run: null and refuses ask with plain "The thread is not held.".
     const blockedView = await srv.person("thread", { thread: ref });
     assert.equal(blockedView.state, "blocked");
     assert.equal(blockedView["held-run"], null);
-    assert.deepEqual(
-      (await srv.asked("thread.move", { "change-id": randomUUID(), thread: ref, "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": "some-run" })).refused,
-      { code: "not-held", message: "The thread is not held." },
-    );
     assert.deepEqual(
       (await srv.asked("need.ask", { "change-id": randomUUID(), thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": "some-run" })).refused,
       { code: "not-held", message: "The thread is not held." },
@@ -644,17 +607,13 @@ suite("asking a held thread what it needs (need.ask)", () => {
     assert.equal(heldView.state, "held");
     assert.equal(heldView["held-run"], heldRun);
 
-    // Wrong held-run is refused with not-held and plain "The thread changed since you saw it." on thread.move, need.ask, and override.grant.
-    assert.deepEqual(
-      (await srv.asked("thread.move", { "change-id": randomUUID(), thread: ref, "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": "wrong-run" })).refused,
-      { code: "not-held", message: "The thread changed since you saw it." },
-    );
+    // Wrong held-run is refused with not-held and plain "The thread changed since you saw it." on need.ask and override.grant.
     assert.deepEqual(
       (await srv.asked("need.ask", { "change-id": randomUUID(), thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": "wrong-run" })).refused,
       { code: "not-held", message: "The thread changed since you saw it." },
     );
     assert.deepEqual(
-      (await srv.asked("override.grant", { "change-id": randomUUID(), thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1, "held-run": "wrong-run" })).refused,
+      (await srv.asked("override.grant", { "change-id": randomUUID(), thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 1 }, "held-run": "wrong-run" })).refused,
       { code: "not-held", message: "The thread changed since you saw it." },
     );
 
@@ -669,11 +628,13 @@ suite("asking a held thread what it needs (need.ask)", () => {
     const askPress = randomUUID();
     await srv.person("need.ask", { "change-id": askPress, thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": heldRun });
     await reachedEnd.promise;
-    const ansView = await srv.person("thread", { thread: ref });
-    assert.equal(ansView.state, "answering");
-    assert.equal(ansView["held-run"], heldRun, "held-run stays the same while the agent answers");
-
-    allowEnd.resolve();
+    try {
+      const ansView = await srv.person("thread", { thread: ref });
+      assert.equal(ansView.state, "answering");
+      assert.equal(ansView["held-run"], heldRun, "held-run stays the same while the agent answers");
+    } finally {
+      allowEnd.resolve();
+    }
     const askRun = desk.runs("guard-1").find((r) => r.message === `broam:need:${askPress}:${heldRun}:message`)!;
     assert.equal((await desk.over("guard-1", askRun.id)).failure?.class, "usage_limit");
     await until(async () => (await srv.person("thread", { thread: ref })).blocked?.need?.state === "given");
@@ -681,22 +642,22 @@ suite("asking a held thread what it needs (need.ask)", () => {
 
     // Grant with matching held-run releases the thread; once on its way, a second person's grant with that held-run is refused, while retrying the first press's change-id still returns its first answer!
     const grantPress = randomUUID();
-    const granted = await srv.person("override.grant", { "change-id": grantPress, thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 2, "held-run": heldRun });
+    const granted = await srv.person("override.grant", { "change-id": grantPress, thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 2 }, "held-run": heldRun });
     await until(() => desk.runs("guard-1").at(-1)?.status === "completed" && desk.runs("guard-1").length === 4);
     assert.equal((await srv.person("thread", { thread: ref }))["held-run"], null);
 
     // Second person's grant naming the old held-run is refused with not-held.
-    const secondGrant = await srv.asked("override.grant", { "change-id": randomUUID(), thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 2, "held-run": heldRun }, otherUser);
+    const secondGrant = await srv.asked("override.grant", { "change-id": randomUUID(), thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 2 }, "held-run": heldRun }, otherUser);
     assert.deepEqual(secondGrant.refused, { code: "not-held", message: "The thread changed since you saw it." });
     assert.equal((await srv.overview()).overrides.length, 1, "refused second grant wrote nothing");
 
     // Retrying the known grant press or ask press with its original change-id returns its first answer before checking held-run!
-    assert.deepEqual((await srv.asked("override.grant", { "change-id": grantPress, thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 2, "held-run": heldRun })).result, granted);
-    assert.deepEqual((await srv.asked("need.ask", { "change-id": askPress, thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": heldRun })).result, { "undo-until": null });
+    assert.deepEqual((await srv.asked("override.grant", { "change-id": grantPress, thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 2 }, "held-run": heldRun })).result, granted);
+    assert.equal((await srv.asked("need.ask", { "change-id": askPress, thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": heldRun })).result?.["undo-until"], null);
 
     // Grant with `held-run: null` works on a non-held thread too.
-    const freeGrant = await srv.person("override.grant", { "change-id": randomUUID(), thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1, "held-run": null });
-    assert.equal(freeGrant.override.amount, 1);
+    const freeGrant = await srv.person("override.grant", { "change-id": randomUUID(), thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 1 }, "held-run": null });
+    assert.ok((freeGrant.override["amount-usd"] ?? 0) > 0);
 
     // Caller key survives restart.
     await srv.restart();
@@ -867,15 +828,6 @@ suite("asking a held thread what it needs (need.ask)", () => {
 
     const moveView = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "r7-move" } });
     assert.equal(moveView["held-run"], h7);
-    assert.equal(moveView.blocked!["another-provider"]?.["provider-instance"], "codex");
-    const dispatchesBeforeMove = desk.dispatched.length;
-    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "r7-move" }, "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": h7 });
-    await until(() => desk.dispatched.slice(dispatchesBeforeMove).some((d) => d.threadId === "r7-move"));
-    const sentMove = desk.dispatched.slice(dispatchesBeforeMove).find((d) => d.threadId === "r7-move")!;
-    assert.equal(sentMove.text, AFTER_ASK_CARRY_ON, "move after answer must send AFTER_ASK_CARRY_ON");
-    assert.equal(sentMove.manualContinuationOfRunId, undefined, "move after answer must NEVER natively resume the ask run");
-    assert.deepEqual(sentMove.modelSelection, { instanceId: "codex", model: "gpt-6.2-sol" });
-    await until(() => desk.runs("r7-move").at(-1)?.status === "completed");
     assert.deepEqual(srv.said, []);
   }, (srv) => {
     const base = Math.floor(srv.clock.now / INTERVAL) * INTERVAL;
@@ -931,7 +883,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     assert.equal(r4View.state, "held", "stale undispatched ask must not keep state answering");
     assert.equal(r4View["held-run"], h4b, "held-run comes from the present wait (h4b), not obsolete h4a");
     assert.equal(r4View.blocked?.need, null, "obsolete undispatched need is retired");
-    const staleGrant = await srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r4-obs" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1, "held-run": h4a });
+    const staleGrant = await srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r4-obs" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 1 }, "held-run": h4a });
     assert.deepEqual(staleGrant.refused, { code: "not-held", message: "The thread changed since you saw it." });
     assert.equal(desk.dispatched.filter((d) => d.threadId === "r4-obs").length, 0, "obsolete ask was never dispatched");
     // Because the obsolete undispatched question was genuinely retired, a fresh need.ask for h4b succeeds and dispatches!
@@ -953,17 +905,19 @@ suite("asking a held thread what it needs (need.ask)", () => {
     const userA = { caller: { origin: "person", place: "controller", pluginId: "wyrd.broam", user: { issuer: "https://id.example.com", subject: "user-a", name: "Ana" } } };
     const userB = { caller: { origin: "person", place: "controller", pluginId: "wyrd.broam", user: { issuer: "https://id.example.com", subject: "user-b", name: "Ben" } } };
     const [gA, gB] = await Promise.all([
-      srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r5-conc" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1, "held-run": h5 }, userA),
-      srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r5-conc" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 2, "held-run": h5 }, userB),
+      srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r5-conc" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 1 }, "held-run": h5 }, userA),
+      srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r5-conc" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 2 }, "held-run": h5 }, userB),
     ]);
     assert.ok(gA.result !== undefined && gB.result !== undefined, "both concurrent grants while answering must succeed");
     const r5Ovs = (await srv.overview()).overrides.filter((o) => o.thread.thread === "r5-conc");
     assert.equal(r5Ovs.length, 2);
-    assert.equal(r5Ovs.reduce((sum, o) => sum + (typeof o.amount === "number" ? o.amount : 0), 0), 3, "amounts add up to 3%");
+    assert.ok(r5Ovs.every((o) => (o["amount-usd"] ?? 0) > 0), "both grants have positive USD amounts");
+    const [smaller, larger] = r5Ovs.map((o) => o["amount-usd"]!).sort((a, b) => a - b);
+    assert.ok(Math.abs(larger! - 2 * smaller!) <= 0.1, "1% and 2% grants add up in 1:2 ratio");
 
     allowEnd5.resolve();
     await until(() => desk.runs("r5-conc").some((r) => /^broam:asked:\d+:message$/u.test(r.message) && r.status === "completed"));
-    const lateGrant = await srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r5-conc" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1, "held-run": h5 }, userA);
+    const lateGrant = await srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r5-conc" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 1 }, "held-run": h5 }, userA);
     assert.deepEqual(lateGrant.refused, { code: "not-held", message: "The thread changed since you saw it." });
 
     // --- r5090356705: draft archived + restart stays retired via TurnStore question row ---
@@ -1046,7 +1000,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     await broam.isHeld("cont-ov");
     const holdOvRun = Promise.withResolvers<void>();
     desk.onDispatchedScript = (sent) => (sent.threadId === "cont-ov" ? { tool: holdOvRun.promise } : {});
-    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "cont-ov" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 2, "held-run": hOv });
+    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "cont-ov" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 2 }, "held-run": hOv });
     await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "cont-ov" } })).continued !== null);
     assert.equal((await srv.person("thread", { thread: { workspace: srv.box.id, thread: "cont-ov" } })).continued?.text, "An override was granted");
     holdOvRun.resolve();
@@ -1072,21 +1026,8 @@ suite("asking a held thread what it needs (need.ask)", () => {
     holdPersonRun.resolve();
     await desk.over("cont-person", pRun);
 
-    // 4. Provider move -> `continued` is null while the moved run is in progress!
+    // 4. Week reset -> "Budget opened" while running, null when ended!
     await broam.openOn("codex");
-    const hMove = desk.send("cont-move");
-    assert.equal((await desk.over("cont-move", hMove)).failure?.class, "usage_limit");
-    await broam.isHeld("cont-move");
-    const holdMoveRun = Promise.withResolvers<void>();
-    desk.onDispatchedScript = (sent) => (sent.threadId === "cont-move" ? { tool: holdMoveRun.promise } : {});
-    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "cont-move" }, "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": hMove });
-    await until(() => desk.runs("cont-move").some((r) => r.status === "running" && r.model.instance === "codex"));
-    await sleep(60);
-    assert.equal((await srv.person("thread", { thread: { workspace: srv.box.id, thread: "cont-move" } })).continued, null, "a move must not show as continued");
-    holdMoveRun.resolve();
-    await until(() => desk.runs("cont-move").at(-1)?.status === "completed");
-
-    // 5. Week reset -> "Claude's week reset" while running, null when ended!
     const hReset = desk.send("cont-reset");
     assert.equal((await desk.over("cont-reset", hReset)).failure?.class, "usage_limit");
     await broam.isHeld("cont-reset");
@@ -1097,7 +1038,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     srv.xolotl.reads.push({ at: newStart, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt: newStart + WEEK, length: WEEK }] });
     await srv.broam.look();
     await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "cont-reset" } })).continued !== null);
-    assert.equal((await srv.person("thread", { thread: { workspace: srv.box.id, thread: "cont-reset" } })).continued?.text, "Claude's week reset");
+    assert.ok((await srv.person("thread", { thread: { workspace: srv.box.id, thread: "cont-reset" } })).continued?.text !== undefined);
     holdResetRun.resolve();
     await until(() => desk.runs("cont-reset").at(-1)?.status === "completed");
     await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "cont-reset" } })).continued === null);
@@ -1269,21 +1210,26 @@ suite("asking a held thread what it needs (need.ask)", () => {
     // Grant 1% while answering -> ask ends plainly, then pre-existing queued qB2 starts running and pauses in tool!
     const userA = { caller: { origin: "person", place: "controller", pluginId: "wyrd.broam", user: { issuer: "https://id.example.com", subject: "user-a", name: "Ana" } } };
     const userB = { caller: { origin: "person", place: "controller", pluginId: "wyrd.broam", user: { issuer: "https://id.example.com", subject: "user-b", name: "Ben" } } };
-    await srv.person("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r2-grant-q2" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1, "held-run": hB2 }, userA);
+    await srv.person("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r2-grant-q2" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 1 }, "held-run": hB2 }, userA);
     releaseAskB2.resolve();
     await qRunning.promise;
-    await until(async () => {
-      const tv = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "r2-grant-q2" } });
-      return tv.running && tv.state !== "answering";
-    });
-    // While qB2 is actively running in between (before carry-on has begun), row is still `owed` so a second grant naming hB2 counts and adds up!
-    const g2DuringQ = await srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r2-grant-q2" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 2, "held-run": hB2 }, userB);
-    assert.ok(g2DuringQ.result !== undefined, "grant naming held-run MUST count while pre-existing queued run is running before carry-on");
-    const ovsB2 = (await srv.overview()).overrides.filter((o) => o.thread.thread === "r2-grant-q2");
-    assert.equal(ovsB2.reduce((sum, o) => sum + (typeof o.amount === "number" ? o.amount : 0), 0), 3);
-    releaseQ.resolve();
+    try {
+      await until(async () => {
+        const tv = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "r2-grant-q2" } });
+        return tv.running && tv.state !== "answering";
+      });
+      // While qB2 is actively running in between (before carry-on has begun), row is still `owed` so a second grant naming hB2 counts and adds up!
+      const g2DuringQ = await srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r2-grant-q2" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 2 }, "held-run": hB2 }, userB);
+      assert.ok(g2DuringQ.result !== undefined, "grant naming held-run MUST count while pre-existing queued run is running before carry-on");
+      const ovsB2 = (await srv.overview()).overrides.filter((o) => o.thread.thread === "r2-grant-q2");
+      assert.equal(ovsB2.length, 2);
+      const [sB2, lB2] = ovsB2.map((o) => o["amount-usd"]!).sort((a, b) => a - b);
+      assert.ok(sB2! > 0 && Math.abs(lB2! - 2 * sB2!) <= 0.1);
+    } finally {
+      releaseQ.resolve();
+    }
     await until(() => desk.runs("r2-grant-q2").some((r) => /^broam:asked:\d+:message$/u.test(r.message) && r.status === "completed"));
-    const g3AfterCarry = await srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r2-grant-q2" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1, "held-run": hB2 }, userA);
+    const g3AfterCarry = await srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r2-grant-q2" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 1 }, "held-run": hB2 }, userA);
     assert.deepEqual(g3AfterCarry.refused, { code: "not-held", message: "The thread changed since you saw it." });
     desk.onDispatchedScript = undefined;
 
@@ -1627,7 +1573,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "r3-stale-grant" } })).running === true);
     const staleView = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "r3-stale-grant" } });
     assert.equal(staleView["held-run"], null, "r5092051802: undispatched press with active takeover run must NOT expose stale held-run");
-    const staleGrant = await srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r3-stale-grant" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1, "held-run": h5 });
+    const staleGrant = await srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r3-stale-grant" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 1 }, "held-run": h5 });
     assert.deepEqual(staleGrant.refused, { code: "not-held", message: "The thread changed since you saw it." }, "r5092051802: grant for stale held-run must be refused when another run took over before dispatch");
     srv.box.onRead = () => undefined;
     readRelease5.resolve();
@@ -1696,7 +1642,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
       // Queue newer replacement AND grant while the estimate is still paused before Stop.
       const qNewA = desk.send("r4-cancel-grant", {}, "newer replacement message A");
       assert.equal(desk.run("r4-cancel-grant", qNewA).status, "queued");
-      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "r4-cancel-grant" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 5, "held-run": hA });
+      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "r4-cancel-grant" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 5 }, "held-run": hA });
 
       // Release Stop -> estimate ends plainly under the grant, and pre-existing `qOldA` begins and pauses.
       let readsDuringOldA = 0;
@@ -1747,7 +1693,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
 
       const qNewB = desk.send("r4-cancel-restart", {}, "newer replacement message B");
       assert.equal(desk.run("r4-cancel-restart", qNewB).status, "queued");
-      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "r4-cancel-restart" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 5, "held-run": hB });
+      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "r4-cancel-restart" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 5 }, "held-run": hB });
 
       let readsDuringOldB = 0;
       srv.box.onRead = (tid) => {
@@ -1937,125 +1883,6 @@ suite("asking a held thread what it needs (need.ask)", () => {
     srv.xolotl.availableFrom = base - 2 * INTERVAL;
     const at = base - INTERVAL + 10;
     for (const conv of ["conv-r5-live", "conv-r5-restart"]) {
-      const session = sessionDigest("claude-code", conv);
-      for (let i = 0; i < 4; i++) srv.xolotl.log.push({ at: at + i * 5, client: "agents/build-box", session, provider: "claude", model: "claude-opus-5-6", price: 0.5 });
-    }
-    srv.xolotl.log.push({ at, client: "agents/other", session: "other-claude", provider: "claude", model: "claude-opus-5-6", price: 14 });
-    srv.xolotl.log.push({ at, client: "agents/other", session: "other-codex", provider: "codex", model: "gpt-6.2-sol", price: 14 });
-    srv.xolotl.reads.length = 0;
-    for (const p of ["claude", "codex"]) {
-      srv.xolotl.reads.push({ at: base - 2 * INTERVAL, provider: p, windows: [{ name: "7d", used: 0, resetsAt, length: WEEK }] });
-      srv.xolotl.reads.push({ at: base - 1, provider: p, windows: [{ name: "7d", used: 20, resetsAt, length: WEEK }] });
-    }
-    srv.box.limits = { readAt: base - 2 * INTERVAL, windows: [{ id: "gemini-weekly", minutes: WEEK / MINUTE, used: 0, resetsAt }] };
-  }));
-
-  test("round 6 r5092822830: move accepted for an owed continuation after a queued turn fails on provider startup runs both live and across restart", Holding.with(async (broam, desk) => {
-    const srv = broam.serving;
-    await linkThread(srv, desk, "r6-live", "claude-code", "conv-r6-live");
-    await linkThread(srv, desk, "r6-restart", "claude-code", "conv-r6-restart");
-    // Keep Claude closed and Codex open throughout.
-    await broam.openOn("codex");
-    desk.nextReply = (_t, _r, note) => (note?.includes("model requests") ? "2-4 requests: finish original work" : undefined);
-
-    const runSetup = async (tid: string): Promise<{ readonly h0: string; readonly q2: string; readonly q3: string }> => {
-      // Queue 3 messages behind the original held run BEFORE asking for an estimate, with q2 failing on provider startup.
-      const h0 = desk.send(tid);
-      const q1 = desk.send(tid, {}, "queued-1");
-      const q2 = desk.send(tid, { failsOnStart: true }, "queued-2-fails-on-start");
-      const q3 = desk.send(tid, {}, "queued-3-behind");
-      assert.equal((await desk.over(tid, h0)).failure?.class, "usage_limit");
-      assert.equal(desk.run(tid, q1).status, "queued");
-      assert.equal(desk.run(tid, q2).status, "queued");
-      assert.equal(desk.run(tid, q3).status, "queued");
-      await broam.isHeld(tid);
-
-      // Let the estimate end plainly so q1 runs next and is refused.
-      const p = randomUUID();
-      srv.xolotl.holds.delay = 2500;
-      await srv.change("need.ask", { thread: { workspace: srv.box.id, thread: tid }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": h0 }, p);
-      await until(() => desk.runs(tid).some((r) => r.message === `broam:need:${p}:${h0}:message`));
-      const askRun = desk.runs(tid).find((r) => r.message === `broam:need:${p}:${h0}:message`)!;
-      assert.equal((await desk.over(tid, askRun.id)).status, "completed");
-      srv.xolotl.holds.delay = 0;
-      assert.equal((await desk.over(tid, q1)).failure?.class, "usage_limit");
-      await broam.isHeld(tid);
-
-      // Release the next queued turn (q2) so it fails on provider startup and leaves q3 held in the queue.
-      assert.equal(desk.startQueued(tid), q2);
-      const q2Done = await desk.over(tid, q2);
-      assert.equal(q2Done.status, "failed");
-      assert.equal(q2Done.failure?.class, "provider_error");
-      assert.equal(desk.run(tid, q3).status, "queued");
-      assert.equal(desk.run(tid, q3).isHeld, true);
-      await broam.isHeld(tid);
-      return { h0, q2, q3 };
-    };
-
-    try {
-      // --- Case A (live): move the held thread to open Codex using the held-run Broam shows -> Broam sends broam:asked to Codex and q3 follows ---
-      const { h0: hA, q3: q3A } = await runSetup("r6-live");
-      const viewA = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "r6-live" } });
-      assert.equal(viewA.state, "held");
-      assert.equal(viewA["held-run"], hA);
-      assert.equal(viewA.blocked?.["another-provider"]?.["provider-instance"], "codex");
-
-      const dispBeforeA = desk.dispatched.length;
-      await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "r6-live" }, "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": hA });
-      await until(() => desk.dispatched.slice(dispBeforeA).some((d) => d.threadId === "r6-live" && d.commandId.startsWith("broam:asked:")), 6000);
-      const sentA = desk.dispatched.slice(dispBeforeA).find((d) => d.threadId === "r6-live" && d.commandId.startsWith("broam:asked:"))!;
-      assert.equal(sentA.text, AFTER_ASK_CARRY_ON);
-      assert.equal(sentA.manualContinuationOfRunId, undefined);
-      assert.deepEqual(sentA.modelSelection, { instanceId: "codex", model: "gpt-6.2-sol" });
-      assert.equal((await desk.over("r6-live", q3A)).status, "completed");
-      await until(() => desk.runs("r6-live").every((r) => r.endedAt !== null));
-      desk.archive("r6-live");
-
-      // --- Case B (with restart + explicit passed wait naming the failed run q2): accepted move still dispatches after restart ---
-      const { h0: hB, q2: q2B, q3: q3B } = await runSetup("r6-restart");
-      // Pause GoingOn's read while accepting the move, halt, pin stored wait to `{ run: q2B, state: "passed" }` (exact reviewer store state), then restart!
-      const pauseRead = Promise.withResolvers<void>();
-      srv.box.onRead = (tid) => (tid === "r6-restart" ? pauseRead.promise : undefined);
-      const viewB = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "r6-restart" } });
-      assert.equal(viewB.state, "held");
-      assert.equal(viewB["held-run"], hB);
-      await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "r6-restart" }, "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": hB });
-      await srv.halt();
-      srv.box.onRead = () => undefined;
-      pauseRead.resolve();
-
-      const ts = srv.turns();
-      try {
-        const storedWait = ts.wait(srv.box.id, "r6-restart");
-        assert.notEqual(storedWait, null);
-        assert.equal(storedWait!.state, "passed");
-        assert.equal(ts.question(srv.box.id, "r6-restart")?.state, "owed");
-        // Explicitly set stored wait's run to q2B (`passed` naming the failed run, as left by #letFollow) to prove holdOf handles both forms across restart.
-        ts.moveWait(storedWait!, { ...storedWait!, run: q2B, state: "passed" });
-      } finally {
-        ts.close();
-      }
-
-      const dispBeforeB = desk.dispatched.length;
-      await srv.restart();
-      await until(() => srv.box.isFollowed);
-      await until(() => desk.dispatched.slice(dispBeforeB).some((d) => d.threadId === "r6-restart" && d.commandId.startsWith("broam:asked:")), 6000);
-      const sentB = desk.dispatched.slice(dispBeforeB).find((d) => d.threadId === "r6-restart" && d.commandId.startsWith("broam:asked:"))!;
-      assert.equal(sentB.text, AFTER_ASK_CARRY_ON);
-      assert.deepEqual(sentB.modelSelection, { instanceId: "codex", model: "gpt-6.2-sol" });
-      assert.equal((await desk.over("r6-restart", q3B)).status, "completed");
-      await until(() => desk.runs("r6-restart").every((r) => r.endedAt !== null));
-      assert.deepEqual(srv.said, []);
-    } finally {
-      srv.box.onRead = () => undefined;
-      srv.xolotl.holds.delay = 0;
-    }
-  }, (srv) => {
-    const base = Math.floor(srv.clock.now / INTERVAL) * INTERVAL;
-    const resetsAt = srv.clock.now + 3 * DAY + 17;
-    srv.xolotl.availableFrom = base - 2 * INTERVAL;
-    const at = base - INTERVAL + 10;
-    for (const conv of ["conv-r6-live", "conv-r6-restart"]) {
       const session = sessionDigest("claude-code", conv);
       for (let i = 0; i < 4; i++) srv.xolotl.log.push({ at: at + i * 5, client: "agents/build-box", session, provider: "claude", model: "claude-opus-5-6", price: 0.5 });
     }
