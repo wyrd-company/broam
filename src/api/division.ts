@@ -1,8 +1,8 @@
-import { boundsOf, epicsOf, inOrder, productOf, RESERVE, shareOn, sharesOf, sliceOn, UNASSIGNED, type Division, type Target } from "../budgets/division.ts";
-import { isDownToReserve, isUsedUp, leavesUnused, usableOf } from "../budgets/payments.ts";
+import { boundsOf, epicsOf, inOrder, productOf, RESERVE, reserveOn, shareOn, sharesOf, sliceOn, UNASSIGNED, type Division, type Target } from "../budgets/division.ts";
+import { isDownToReserve, leavesUnused, usableOf } from "../budgets/payments.ts";
 import { tenth } from "../budgets/tenths.ts";
-import { remainsOf } from "../decisions/claims.ts";
-import { gateOf, openNow } from "../decisions/decisions.ts";
+import { Stand } from "../decisions/combined.ts";
+import { budgetOfPath, gateOf } from "../decisions/decisions.ts";
 import type { PoolNow, Standing } from "../decisions/standing.ts";
 import type { Budget, BudgetId, BudgetOnPool, Loan, Percent, Pool as PoolView, OldLimit, PoolId, Slice, Division as View, Window } from "../interface/v0-2/http-api.generated.ts";
 import { typeName, type Covers } from "../labels/labels.ts";
@@ -120,8 +120,8 @@ export function divisionView(drawn: Drawn, estimates = estimateViews(drawn)): Vi
       share: division.reserve.share,
       ...bounds(RESERVE, null),
       pools: views.map(({ id: pool }) => {
-        const { reserve, reserveLeft } = standing.pools.get(pool)!;
-        return { pool, share: reserve, differs: differs(RESERVE, pool), ...bounds(RESERVE, pool), left: tenthOrNull(reserveLeft) };
+        // What a person set for one week alone is shown as it was set, like the shares. Only the common one decides.
+        return { pool, share: reserveOn(division, pool), differs: differs(RESERVE, pool), ...bounds(RESERVE, pool), left: tenthOrNull(standing.pools.get(pool)!.reserveLeft) };
       }),
     },
   };
@@ -154,13 +154,13 @@ function sliceView(standing: Standing, pool: PoolNow, budget: BudgetId, passed: 
   };
 }
 
-/** What a budget borrows once it has used its share. */
-function loanView({ isLimited, claims }: Standing, pool: PoolNow, budget: BudgetId): Loan | null {
-  const slice = pool.slices.get(budget)!;
-  if (!isLimited || pool.lending === null || !isUsedUp(slice)) return null;
-  const open = openNow(pool, { claims }, budget);
-  const claimed = claims.reduce((sum, claim) => sum + remainsOf(claim, pool.id, pool.charged), 0);
-  return { borrowed: slice.shown.borrowed, from: [...slice.shown.from], "open-now": tenth(open), "by-the-reset": tenth(Math.max(open, slice.byReset - claimed)) };
+/** What a budget borrows of combined capacity once it has used its share, in percent of a week. */
+function loanView({ isLimited, claims, combined }: Standing, pool: PoolNow, path: BudgetId): Loan | null {
+  const [stand, budget, rate] = [new Stand(combined, claims), budgetOfPath(combined, path), combined.rates.get(pool.id)];
+  if (!isLimited || rate === undefined || !stand.isUsedUp(budget)) return null;
+  const open = stand.isOpen(budget) ? tenth(Math.min(stand.lendable / rate, Math.max(0, usableOf(pool.reserveLeft ?? 0) - (pool.used ?? 0)))) : 0;
+  const { borrowed, from } = pool.slices.get(path)!.shown;
+  return { borrowed, from: [...from], "open-now": open, "by-the-reset": open };
 }
 
 function windowView({ id, limit, state, latest }: Pool): Window {

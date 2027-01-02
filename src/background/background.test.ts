@@ -25,7 +25,7 @@ suite("the background", () => {
         const before = new Store(folder);
         before.join({ workspace: "before", name: "before", address: "http://before", clients: ["agents/before"], token: "t0", session: "{}" }, 800);
         before.close();
-        const claim = { workspace: "before", thread: "one", run: "1", after: null, at: 900, endedAt: null, budget: "shop", parts: { "claude/7d": 0.5 }, isRunning: false };
+        const claim = { workspace: "before", thread: "one", run: "1", after: null, at: 900, endedAt: null, budget: "shop", usd: 0.5, isRunning: false };
         const background = await Background.start(setup(folder), () => 1000, isApart, { held: [], claims: [claim] });
         try {
           assert.deepEqual([background.stands.isLimited, background.stands.pools.size, background.stands.claims], [false, 0, [claim]], "what was set aside before a stop counts from the first pass on");

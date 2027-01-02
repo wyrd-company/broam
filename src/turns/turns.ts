@@ -1,23 +1,24 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { ActiveOverride } from "../allowances/overrides.ts";
-import { UNASSIGNED } from "../budgets/division.ts";
+import { UNASSIGNED_BUDGET } from "../store/budget-tables.ts";
 import type { Held } from "../budgets/waiting.ts";
 import type { TurnStartContext } from "../decisions/blockers.ts";
 import type { Decision, NarrowedHolder } from "../decisions/decisions.ts";
 import type { Going, GoingClaim } from "../decisions/standing.ts";
-import type { BudgetId, CodingAgent, KnownProvider, PoolId, TurnAnswer, TurnEndAnswer, TurnEndRequest, TurnRequest } from "../interface/v0-2/http-api.generated.ts";
+import type { BudgetId, CodingAgent, KnownProvider, TurnAnswer, TurnEndAnswer, TurnEndRequest, TurnRequest } from "../interface/v0-2/http-api.generated.ts";
 import { onChange, type Log } from "../log.ts";
 import { MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { providerOf, sessionDigest } from "../sources/sessions.ts";
 import type { T3Code } from "../sources/t3code.ts";
 import type { HoldStatus, Xolotl } from "../sources/xolotl.ts";
-import type { KnownThread, Store, StoredMove, StoredNeed, Thread } from "../store/store.ts";
+import type { KnownThread, Store, StoredNeed, Thread } from "../store/store.ts";
 import { readObserved, recordRunsFromRead, type ObservedRead, type TurnStore } from "../store/turn-store.ts";
+import type { Reach } from "../starts/waking.ts";
 import type { WorkspacePicture } from "../workspaces/workspaces.ts";
 import { Asking, type InstanceSeen } from "./asking.ts";
 import { Claims } from "./claims.ts";
-import { GoingOn, autoMoveHeldRunOf, continuationOf, idsAfter, idsOfOverride, isMoveMessageOf, type AutoMovePlan, type AutoTargetPick, type QuestionHeldRunOf, type RoomCheck, type Waiting } from "./going-on.ts";
+import { GoingOn, continuationOf, idsAfter, idsOfOverride, type QuestionHeldRunOf, type RoomCheck, type Waiting } from "./going-on.ts";
 import { Holds } from "./holds.ts";
 import { ASK_END_REASON, askNote, needIdsFromMessage, parseNeedAnswer, type ParsedNeed } from "./need.ts";
 import { classifyRunSpan, runOriginOf, type RunSpanContext } from "./origin.ts";
@@ -100,12 +101,6 @@ export interface Parts {
   readonly blockers: () => Blockers;
   /** Checks whether a thread has room on a target provider/model without taking from the reserve. */
   readonly room?: () => RoomCheck;
-  /** Picks the best open model on another provider for an automatic move. */
-  readonly autoTarget?: () => AutoTargetPick;
-  /** Records an automatic move in the store before dispatching. */
-  readonly recordAutoMove?: (plan: AutoMovePlan) => Promise<StoredMove | null>;
-  /** Marks a recorded move as confirmed once Broam observes evidence of its run. */
-  readonly markMoveRan?: (number: number, ranAt: Seconds) => Promise<boolean>;
   /** Ends one recorded move that has not run. */
   readonly endMove?: (number: number, endedAt: Seconds) => Promise<boolean>;
   /** Ends every unrun move of a thread (archived or deleted). */
@@ -126,12 +121,10 @@ export interface Parts {
   readonly hasUnbegunStart?: (workspace: string, thread: string, parent: string | null) => boolean;
   /** Notifies `Starts` of thread updates from T3 Code before turns act on them. */
   readonly startsHeard?: (workspace: string, seen: readonly ThreadSeen[], isWhole: boolean, gone: readonly string[]) => void;
-  /** Begun weekly pools that a provider and model draw on (for narrowed-gate holder derivation). */
-  readonly drawnPools?: (provider: KnownProvider, model: string | null) => readonly PoolId[];
-  /** Present budget covering `(workspace, thread)` against the current division (for narrowed-gate holder derivation). */
+  /** The budget that a thread counts in now (for narrowed-gate holder derivation). */
   readonly budgetOf?: (workspace: string, thread: string) => BudgetId;
-  /** Currently narrowed `(budget, pool)` pairs (used to hold narrowed gates while a joined, held workspace is catching up). */
-  readonly narrowedGates?: () => readonly { readonly budget: BudgetId; readonly pool: PoolId }[];
+  /** The budgets whose gate is narrowed now (used to hold narrowed gates while a joined, held workspace is catching up). */
+  readonly narrowedGates?: () => readonly BudgetId[];
   /** Whether a workspace's shell picture is `current`, `catching-up`, or `out-of-reach`. */
   readonly workspacePicture?: (workspace: string) => WorkspacePicture;
   /** Notifies `Starts` whenever a run ends or a narrowed place frees so waiting starts can be admitted at once. */
@@ -404,7 +397,7 @@ export class Turns {
       const decision = blockers()(workspace, thread, agent, question.model ?? seen?.model.model ?? null);
       const { reasons } = decision;
       this.#claims.make({ workspace, thread, run: seen?.active ?? null, after: seen?.latest?.id ?? null }, decision);
-      if (Object.keys(decision.loans).length > 0) this.#parts.onClaimsChanged?.();
+      if (decision.aside !== null) this.#parts.onClaimsChanged?.();
       const isClear = !this.#holds.hasSession(session);
       this.#keep(workspace, thread, null, { session, askedAt: wallAskedAt, askedMono, provider: providerOf(agent) }, { decision: "admitted", why: reasons.length > 0 ? why : isClear ? null : STILL_ON_HOLD, clearSince: isClear ? Date.now() : null });
       this.#retirePendingQuestion(workspace, thread);
@@ -428,21 +421,6 @@ export class Turns {
     });
     if (readUpdates.endedAny) this.#parts.onRunEnded?.();
     if (readUpdates.claimChanged) this.#parts.onClaimsChanged?.();
-    // Record that an automatic move's run was seen off the hook's path so a slow or failed write never delays admission.
-    const movedFrom = run === null ? null : autoMoveHeldRunOf(run.message);
-    if (movedFrom !== null && this.#parts.markMoveRan !== undefined) {
-      const move = this.#parts.known.activeMove?.(workspace, thread.id, movedFrom) ?? null;
-      if (move !== null && move.kind === "auto" && move.ranAt === null) {
-        this.#run(this.#parts.markMoveRan(move.number, Math.floor(run!.began / 1000)), "An automatic move is not recorded");
-      }
-    }
-    if (run !== null && askedNumberOf(run.message) !== null && this.#parts.markMoveRan !== undefined) {
-      const sentWait = store.wait(workspace, thread.id);
-      const move = sentWait === null ? null : (this.#parts.known.activeMove?.(workspace, thread.id, sentWait.run) ?? null);
-      if (move !== null && move.kind === "auto" && move.ranAt === null && move.to.instance === run.instance && move.to.model === run.model) {
-        this.#run(this.#parts.markMoveRan(move.number, Math.floor(run.began / 1000)), "An automatic move is not recorded");
-      }
-    }
     // A hook that asked before its run was there can have been for one that has ended since.
     if (last !== null && store.decided(workspace, last.id) === null) this.#join(workspace, thread.id, last, session, observedAt);
     const keep = (verdict: Verdict, at?: Seconds): void => this.#keep(workspace, thread.id, run, { session, askedAt: wallAskedAt, askedMono, provider: providerOf(agent) }, verdict, at);
@@ -602,7 +580,7 @@ export class Turns {
 
     if (reasons.length === 0) {
       this.#claims.make({ workspace, thread: thread.id, run: run?.id ?? null, after: last?.id ?? null }, decision, observedAt);
-      if (Object.keys(decision.loans).length > 0) this.#parts.onClaimsChanged?.();
+      if (decision.aside !== null) this.#parts.onClaimsChanged?.();
       return admit(null);
     }
     // It began before Broam was asked, or it is what Broam itself sent to go on with the thread.
@@ -852,25 +830,17 @@ export class Turns {
     return (["resume", "message"] as const).some((kind) => idsAfter(after, kind).message === message) || this.#isOverrideMessage(workspace, thread, message, after, overrides);
   }
 
-  /** Reads a thread once when a newer run appears after an unconfirmed automatic move, so lost replies or restarts still report `moved`. */
-  #recordAutoMoveRan(workspace: string, id: string, move: StoredMove): void {
-    const mark = this.#parts.markMoveRan;
-    if (mark === undefined) return;
-    this.#run(
-      (async () => {
-        const found = await this.#parts.server(workspace)?.read(id, this.#patience());
-        const started = found?.runs.find(
-          (one) =>
-            one.hasBegun &&
-            (isMoveMessageOf(one.message, move) || (askedNumberOf(one.message) !== null && one.instance === move.to.instance && one.model === move.to.model)),
-        );
-        if (started !== undefined) await mark(move.number, Math.floor(started.began / 1000));
-      })(),
-      "An automatic move is not recorded",
-    );
+  /** Whether a thread can be sent a message that begins a turn now: nothing of it runs or waits, and nothing blocks that turn. */
+  reach(workspace: string, thread: string): Reach {
+    const server = this.#parts.server(workspace);
+    const seen = this.#seen.get(keyOf(workspace, thread));
+    if (seen?.isGone === true) return "gone";
+    if (server?.isConnected !== true || seen === undefined || this.#workspacePicture(workspace) !== "current") return "away";
+    if (seen.active !== null || ["waiting", "sent"].includes(this.#parts.store.wait(workspace, thread)?.state ?? "") || isQuestionOwed(this.#parts.store.question(workspace, thread))) return "busy";
+    return this.#parts.blockers()(workspace, thread, this.#agentOf(seen), seen.model.model).reasons.length === 0 ? "open" : "busy";
   }
 
-  /** Records the models and message IDs that an admitted start allows for a thread, and reviews held threads at once. */
+  /** Keeps the message IDs of a start that was admitted for a thread, so that its runs are known as automation, and reviews held threads at once. */
   recordStart(workspace: string, thread: string, models: readonly Model[], messageIds: readonly string[] = []): void {
     this.#parts.store.saveStart({ workspace, thread, models, messageIds, at: this.#parts.now() });
     this.review();
@@ -1555,7 +1525,7 @@ export class Turns {
     if (!isWhole && (decision.reasons.length > 0 || decision.isNarrowed === true)) return;
     const at = this.#parts.now();
     this.#claims.make({ workspace, thread: id, run: active, after: null }, decision);
-    if (Object.keys(decision.loans).length > 0) this.#parts.onClaimsChanged?.();
+    if (decision.aside !== null) this.#parts.onClaimsChanged?.();
     this.#parts.store.decide({ workspace, thread: id, run: active, decision: "admitted", at, why: isWhole && decision.reasons.length > 0 ? BEGAN_UNSEEN : null, clearSince: isWhole ? null : Date.now() });
     if (run !== null && run.hasBegun) {
       this.#recordShellRunSpan(workspace, id, run, at, providerOf(agent), null);
@@ -1683,12 +1653,7 @@ export class Turns {
     if (isLater) {
       const move = this.#parts.known.activeMove?.(workspace, id, wait.run) ?? null;
       if (move !== null && move.ranAt === null) {
-        if (this.#parts.startContext?.(workspace, id, latest.id) != null) {
-          this.#retireMove(workspace, id);
-        } else if (move.kind === "auto") {
-          if (!latest.hasBegun) return;
-          this.#recordAutoMoveRan(workspace, id, move);
-        }
+        if (this.#parts.startContext?.(workspace, id, latest.id) != null) this.#retireMove(workspace, id);
       }
     }
     // T3 Code lets the queue follow what Broam sent. Keep the `sent` wait while the following run is in progress so `continued` works (also across restarts), and clear it once the run ends.
@@ -1838,18 +1803,15 @@ export class Turns {
     const activeStartRuns = this.#activeStartRuns(now - BEGINS_WITHIN);
     const holders: NarrowedHolder[] = [];
     const emittedRuns = new Set<string>();
-    const addRun = (workspace: string, thread: string, run: string, provider: KnownProvider | null, model: string | null, at: Seconds): void => {
+    const addRun = (workspace: string, thread: string, run: string, provider: KnownProvider | null, at: Seconds): void => {
       if (!joined.has(workspace) || !this.#parts.isLimited(workspace) || provider === null) return;
       if (this.#workspacePicture(workspace) === "out-of-reach") return;
       const rKey = runKeyOf(workspace, thread, run);
       if (activeStartRuns.has(rKey) || emittedRuns.has(rKey)) return;
       const decided = store.decided(workspace, run);
       if (decided?.decision === "refused" || decided?.decision === "paused") return;
-      const pools = this.#parts.drawnPools?.(provider, model) ?? [];
-      if (pools.length === 0) return;
-      const budget = this.#parts.budgetOf?.(workspace, thread) ?? UNASSIGNED;
       emittedRuns.add(rKey);
-      holders.push({ startId: null, workspace, thread, run, messageId: null, at, budget, pools });
+      holders.push({ startId: null, workspace, thread, run, messageId: null, at, budget: this.#parts.budgetOf?.(workspace, thread) ?? UNASSIGNED_BUDGET });
     };
 
     for (const seen of this.#seen.values()) {
@@ -1860,20 +1822,19 @@ export class Turns {
       if (origin === "person") continue;
       const agent = this.#agentOf(seen);
       const provider = span?.provider ?? (agent !== null ? providerOf(agent) : this.#providerOfInstance(seen.workspace, seen.model.instance));
-      const model = span?.model ?? seen.model.model;
       const saw = this.#saw.get(keyOf(seen.workspace, seen.id));
       const at = span?.beganAt ?? (saw?.run === seen.active ? Math.floor(saw.at / 1000) : now);
-      addRun(seen.workspace, seen.id, seen.active, provider, model, at);
+      addRun(seen.workspace, seen.id, seen.active, provider, at);
     }
 
     for (const span of store.unendedRunSpans()) {
       if (span.origin !== "automation") continue;
-      addRun(span.workspace, span.thread, span.run, span.provider, span.model ?? null, span.beganAt);
+      addRun(span.workspace, span.thread, span.run, span.provider, span.beganAt);
     }
 
     const cutoff = now - BEGINS_WITHIN;
     for (const pending of store.pendingSends()) {
-      if (pending.at <= cutoff || !joined.has(pending.workspace) || !this.#parts.isLimited(pending.workspace) || pending.pools.length === 0) continue;
+      if (pending.at <= cutoff || !joined.has(pending.workspace) || !this.#parts.isLimited(pending.workspace)) continue;
       holders.push({
         startId: null,
         workspace: pending.workspace,
@@ -1882,7 +1843,6 @@ export class Turns {
         messageId: pending.messageId,
         at: pending.at,
         budget: pending.budget,
-        pools: pending.pools,
       });
     }
 
@@ -1890,9 +1850,7 @@ export class Turns {
     if (this.#parts.narrowedGates !== undefined) {
       const catchingUp = [...joined].find((id) => this.#parts.isLimited(id) && this.#workspacePicture(id) === "catching-up");
       if (catchingUp !== undefined) {
-        for (const { budget, pool } of this.#parts.narrowedGates()) {
-          holders.push({ startId: null, workspace: catchingUp, thread: "", run: null, messageId: null, at: now, budget, pools: [pool] });
-        }
+        for (const budget of this.#parts.narrowedGates()) holders.push({ startId: null, workspace: catchingUp, thread: "", run: null, messageId: null, at: now, budget });
       }
     }
     return holders;

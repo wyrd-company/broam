@@ -93,7 +93,7 @@ suite("what a budget has left, as a workspace asks it", () => {
     }
   });
 
-  test("what a start has reserved is not left for another one, and a week without a reading has no figure", async () => {
+  test("what a start has reserved is not left for another one, and a week without a reading leaves what the budget has left of the last seven days", async () => {
     await broam.thread("one");
     await add("Storefront", 20, { covers: [project("shop")] });
     await broam.work(MONDAY + DAY, { one: 0.1 });
@@ -109,7 +109,7 @@ suite("what a budget has left, as a workspace asks it", () => {
     broam.clock.now = MONDAY + WEEK + 2 * HOUR;
     await broam.broam.look();
     const { left, borrows, state } = await storefront();
-    assert.deepEqual([left, borrows, state], [null, false, "open"]);
+    assert.deepEqual([left! > 17 && left! < 18, borrows, state], [true, false, "open"], String(left));
   });
 
   test("a thread is told what it works for and where that counts, however it got its label", async () => {

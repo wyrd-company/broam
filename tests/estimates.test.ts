@@ -35,7 +35,7 @@ suite("what planning and people say of the time to come", () => {
 
   test("an epic is planned, gets the share that it needs, and is followed until its tasks are done", async () => {
     for (const thread of ["build", "check", "steer", "loose"]) await broam.thread(thread);
-    await broam.work(MONDAY + HOUR, {});
+    await broam.work(MONDAY + HOUR, {}, { learns: false });
     await submit({ name: "Checkout", tasks: 24, work: [line("building", 200), line("review", 100)] });
     assert.deepEqual((await planned()).map(({ owner, name, estimate: { pools, ...rest } }) => [owner, name, rest, pools]), [[CHECKOUT, "Checkout", { tasks: 24, "finished-tasks": 0, "offers-share": null }, []]], "without a learned figure there is no percentage");
 

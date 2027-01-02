@@ -52,7 +52,7 @@ suite("a T3 Code server", () => {
 
   test("gives its projects and threads, and each change", async () => {
     await until(() => seen.threads.has("t1"));
-    assert.deepEqual([...seen.projects.values()], [{ workspace: server.id, id: "shop", name: "Shop" }]);
+    assert.deepEqual([...seen.projects.values()], [{ workspace: server.id, id: "shop", name: "Shop", repo: "shop" }]);
     assert.deepEqual(seen.threads.get("t1"), { workspace: server.id, id: "t1", project: "shop", title: "Address form", parent: null, group: { id: "g-checkout", name: "Checkout" }, latestRun: `run-t1-${AT}`, latestRunAt: AT, model: { instance: "claudeAgent", model: "claude-opus-5-6" } });
     server.setThread({ id: "t2", project: "shop", parent: "t1", ranAt: AT + 60 });
     await until(() => seen.threads.has("t2"));

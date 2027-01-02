@@ -209,17 +209,24 @@ suite("an update from 0.2.0", () => {
   const PATH = "(SELECT legacy_owner FROM budget_alias WHERE is_direct = 1 AND budget_alias.budget_id = own.budget_id)";
   const round = (value: unknown): number => Math.round((value as number) * 1e6) / 1e6;
 
-  test("keeps every row that 0.2 had, and a second start changes nothing", () =>
+  /** What 0.3 has no use for: what was set aside on single limits, whose turn it was to borrow there, and the gates that were narrowed there. */
+  const GONE: Readonly<Record<string, readonly string[]>> = { start: ["reserved", "releases"], claim: ["parts", "releases"], pending_send: ["pools"] };
+  const withoutGone = (rows: Record<string, Rows>): Record<string, Rows> =>
+    Object.fromEntries(Object.entries(rows).filter(([table]) => !["narrowed", "borrower"].includes(table)).map(([table, all]) => [table, all.map((row) => Object.fromEntries(Object.entries(row).filter(([name]) => !GONE[table]?.includes(name))))]));
+  const columnsLeft = (columns: Record<string, string>): Record<string, string> =>
+    Object.fromEntries(Object.entries(columns).filter(([table]) => !["narrowed", "borrower"].includes(table)).map(([table, names]) => [table, names.split(",").filter((name) => !GONE[table]?.includes(name.replaceAll('"', ""))).join(",")]));
+
+  test("keeps every row that 0.2 had and that 0.3 has a use for, and a second start changes nothing", () =>
     inFolder((folder) => {
       leave("0.2.0", folder);
       const before = { broam: everything(folder, "broam"), turns: everything(folder, "turns") };
       update(folder);
-      assert.deepEqual(everything(folder, "broam", before.broam.columns).rows, { ...before.broam.rows });
+      assert.deepEqual(everything(folder, "broam", columnsLeft(before.broam.columns)).rows, withoutGone(before.broam.rows));
       // What names a budget in `turns.db` has its ID now, and the gates are others.
-      const [was, is] = [before.turns.rows, everything(folder, "turns", before.turns.columns).rows];
+      const [was, is] = [withoutGone(before.turns.rows), everything(folder, "turns", columnsLeft(before.turns.columns)).rows];
       for (const [table, rows] of Object.entries(was)) {
         if (table === "gate_state") continue;
-        const apart = new Set(["owner", "status", "work", "budget"]);
+        const apart = new Set(["owner", "status", "work", "budget", "ended_at"]);
         const rest = (all: Rows): Rows => all.map((row) => Object.fromEntries(Object.entries(row).filter(([name]) => !["start", "release"].includes(table) || !apart.has(name))));
         assert.deepEqual(rest(is[table]!), rest(rows), table);
       }
@@ -353,15 +360,19 @@ suite("an update from 0.2.0", () => {
       assert.deepEqual(turns("SELECT work FROM release WHERE number = 18 OR item = 'flow' ORDER BY number").map(({ work }) => JSON.parse(work as string) as unknown), [{ kind: "owner", owner: "" }, { kind: "workflow", workspace: "w", workflow: "nightly" }]);
       // A budget was removed while two runs of it went on.
       assert.deepEqual([...turns("SELECT budget FROM claim ORDER BY rowid"), ...turns("SELECT budget FROM pending_send")].map(({ budget }) => named(budget)), ["unassigned", "maintenance", "unassigned"]);
+      // What runs set aside is in US dollars now, and what was released before is over, because it was a part of one limit.
+      const [first, second] = turns("SELECT usd FROM claim ORDER BY rowid");
+      assert.ok(first!["usd"] === null && (second!["usd"] as number) > 0, JSON.stringify([first, second]));
+      assert.deepEqual(turns("SELECT count(*) AS count FROM release WHERE ended_at IS NULL"), [{ count: 0 }]);
     }, {
       turns: `UPDATE release SET work = '{"kind":"owner","owner":"gizmo/x"}' WHERE number = 18;
         INSERT INTO release (item, work, provider, account, window, amount, at, launch, launch_number, launches) VALUES ('flow', '{"kind":"workflow","workspace":"w","workflow":"nightly"}', 'claude', 'claude-1', '7d', 2, 1, 'flow-1', 1, 1);
-        INSERT INTO claim VALUES ('w', 'one', NULL, NULL, 1, NULL, 'gizmo', '{}', '{}'), ('w', 'two', NULL, NULL, 1, NULL, 'maintenance', '{}', '{}');
+        INSERT INTO claim VALUES ('w', 'one', NULL, NULL, 1, NULL, 'gizmo', '{}', '{}'), ('w', 'two', NULL, NULL, 1, NULL, 'maintenance', '{"claude/7d":0.5}', '{}');
         INSERT INTO pending_send VALUES ('w', 'one', 'm', 1, 'gizmo', '[]');`,
     }));
 
   test("lets go of what was set aside for starts that are over", () =>
-    updated((_, turns) => assert.deepEqual(turns("SELECT request_id, reserved, expected_usd FROM start WHERE status = 'admitted' ORDER BY rowid"), [{ request_id: "goes-delegated", reserved: "{}", expected_usd: null }, { request_id: "goes-workflow", reserved: '{"codex/7d":0.5}', expected_usd: 5 }]), {
+    updated((_, turns) => assert.deepEqual(turns("SELECT request_id, is_reserved, expected_usd FROM start WHERE status = 'admitted' ORDER BY rowid"), [{ request_id: "goes-delegated", is_reserved: 0, expected_usd: null }, { request_id: "goes-workflow", is_reserved: 1, expected_usd: 5 }]), {
       // One had ten minutes to begin. The other began before that, and runs.
       turns: "UPDATE start SET admitted_at = admitted_at - 600; UPDATE start SET run_id = 'run', run_began_at = admitted_at + 60 WHERE request_id = 'goes-workflow'",
     }));

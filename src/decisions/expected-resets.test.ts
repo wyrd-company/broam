@@ -6,7 +6,7 @@ import { MONDAY } from "../../tests/told.ts";
 import { resetEvents } from "../events/resets.ts";
 import { dueResets } from "../pools/held-resets.ts";
 import { DAY, HOUR, WEEK } from "../pools/types.ts";
-import { behindLine, decide, gateOf } from "./decisions.ts";
+import { decide, gateOf } from "./decisions.ts";
 import { asTimePasses, nextPlanChange, nextReset } from "./standing.ts";
 
 const main = "claude/7d";
@@ -16,18 +16,15 @@ const announcement = (inSeconds: number, missedAt: number | null = null) => ({ a
 const announced = (inSeconds: number) => new Map([[main, announcement(inSeconds)]]);
 const week = divided({ a: 40, b: 30 });
 
-test("more can be borrowed, a narrowed gate widens and the line moves without moving the week or its reserve", () => {
+test("an announced reset changes what the week comes to, and no gate, week or reserve", () => {
   const pools = [poolOf(CLAUDE, { by: { a: 30, b: 18, none: 5 }, used: 60.5, resetsIn: 3.5 * DAY })];
   const before = standing(week, pools);
   const after = standing(week, pools, { announcements: announced(HOUR) });
-  assert.deepEqual([gateOf(before, "a", main).state, gateOf(after, "a", main).state], ["narrowed", "open"]);
+  assert.deepEqual([gateOf(before, "a", main).state, gateOf(after, "a", main).state], ["open", "open"]);
   const a = before.pools.get(main)!;
   const b = after.pools.get(main)!;
-  assert.deepEqual([a.beganAt, a.resetsAt, a.used, a.reserveLeft, a.charged], [b.beganAt, b.resetsAt, b.used, b.reserveLeft, b.charged]);
-  assert.ok(b.lending!.can > a.lending!.can);
+  assert.deepEqual([a.beganAt, a.resetsAt, a.used, a.reserveLeft], [b.beganAt, b.resetsAt, b.used, b.reserveLeft]);
   assert.ok(b.forecast!.pool.forecast < a.forecast!.pool.forecast);
-  const gap = (s: typeof before) => behindLine(s, "a", "claude", null, []);
-  assert.ok(gap(after) > gap(before));
 });
 
 test("only the plan wakes at the announced time and two hours later", () => {
@@ -40,25 +37,25 @@ test("only the plan wakes at the announced time and two hours later", () => {
 
 test("the reserve still holds, and an expected reopening never goes into the past", () => {
   const pools = [poolOf(CLAUDE, { by: { a: 90 } })];
-  const early = standing(week, pools, { announcements: announced(HOUR) });
+  const budgets = { a: { opensAt: MONDAY + HOUR / 2 } };
+  const early = standing(week, pools, { announcements: announced(HOUR), budgets });
   const held = decide(early, asked("a"), []);
   assert.deepEqual(held.reopens, { at: at(HOUR), about: true, expected: true });
   assert.match(held.reasons.find(({ kind }) => kind === "reserve")!.text, /and a reset is expected before its own$/u);
-  const due = standing(week, pools, { announcements: announced(-HOUR) });
+  const due = standing(week, pools, { announcements: announced(-HOUR), budgets });
   for (const now of [early, due]) assert.deepEqual(decide(now, asked("b"), []).reasons.map(({ kind }) => kind), ["reserve"]);
   for (const now of [asTimePasses(early, MONDAY + HOUR), due]) {
     assert.deepEqual(decide(now, asked("a"), []).reopens, { at: at(3 * DAY), about: false });
-    assert.equal(now.pools.get(main)!.lending!.can, 0);
     assert.equal(now.pools.get(main)!.reserveLeft, 10);
   }
 });
 
-test("the first day needs a previous week and never lends, a due plan has no growth, and after two hours the ordinary forecast returns", () => {
+test("the first day needs a previous week, a due plan has no growth, and after two hours the ordinary forecast returns", () => {
   const pool = (inSeconds: number, resetsIn = 3 * DAY) => standing(week, [poolOf(CLAUDE, { by: { b: 12 }, resetsIn })], { announcements: announced(inSeconds) }).pools.get(main)!;
   const early = pool(HOUR, WEEK - HOUR);
-  assert.deepEqual([early.forecast, early.lending!.can], [null, 0]);
+  assert.equal(early.forecast, null);
   const due = pool(-HOUR);
-  assert.deepEqual([due.forecast!.pool.forecast, due.lending!.can], [12, 78]);
+  assert.equal(due.forecast!.pool.forecast, 12);
   const unknown = pool(-2 * HOUR);
   assert.deepEqual([unknown.expectedReset!.state, unknown.planUntil, unknown.forecast!.pool.forecast], ["unknown", MONDAY + 3 * DAY, 21]);
 });

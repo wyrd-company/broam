@@ -1,7 +1,7 @@
 import { jetstream, jetstreamManager, JetStreamApiCodes, JetStreamApiError, type JetStreamClient, type JetStreamManager } from "@nats-io/jetstream";
 import { connect, credsAuthenticator, type NatsConnection, type NodeConnectionOptions } from "@nats-io/transport-node";
 
-import type { KnownEvent, ReadyEvent, ResetEvent } from "../interface/v0-2/gate-events.generated.ts";
+import type { KnownEvent, ReadyEvent, ResetEvent } from "../interface/gate-events.generated.ts";
 
 /** An event that is said once, while what it says is so. */
 export type Notice = ReadyEvent | ResetEvent;

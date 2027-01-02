@@ -3,9 +3,10 @@ import { bodyLimit } from "hono/body-limit";
 import type { z } from "zod";
 
 import { apiValidator, payloadValidators } from "../interface/v0-2/definitions.ts";
-import type { BudgetList, Epic, EpicFinished, ErrorAnswer, EstimateRequest, FinishRequest, GateList, JoinRequest, Label, LabelRequest, Owner, PeopleActions, PeopleAnswer, SignedCall, Slug, StartRequest, ThreadId, TurnEndRequest, TurnRequest } from "../interface/v0-2/http-api.generated.ts";
+import type { BudgetList, Epic, EpicFinished, ErrorAnswer, EstimateRequest, FinishRequest, GateList, JoinRequest, Label, LabelRequest, Owner, PeopleActions, PeopleAnswer, SignedCall, Slug, StartAnswer, StartRequest, ThreadId, TurnEndRequest, TurnRequest } from "../interface/v0-2/http-api.generated.ts";
 import { XolotlError } from "../sources/xolotl.ts";
-import type { Starts } from "../starts/starts.ts";
+import type { Answered, EndedStart, Starts } from "../starts/starts.ts";
+import type { StartRefusal } from "../starts/types.ts";
 import type { Turns } from "../turns/turns.ts";
 import type { ReportRefused } from "./finishing.ts";
 import type { Workspaces } from "../workspaces/workspaces.ts";
@@ -60,6 +61,17 @@ function addressOf(context: Context): string {
 }
 
 /** Broam's HTTP API, as src/interface/v0-2/http-api.openapi.yml defines it. */
+/** What became of a start, as 0.2 says it. It knows none whose thread is woken: one that the update took over waits, and one that has ended is not there. */
+function asOf02(answer: Answered | StartRefusal): StartAnswer | StartRefusal {
+  if (!("status" in answer)) return answer;
+  if (answer.status === "queued") {
+    const { "queued-at": _, ...rest } = answer;
+    return { ...rest, status: "waiting" };
+  }
+  if (answer.status === "expired" || answer.status === "cancelled") return { status: 404, error: { code: "unknown-start", message: `${(answer as EndedStart).text}. Ask for it again.` } };
+  return answer as StartAnswer | StartRefusal;
+}
+
 export function api({ workspaces, kiroshi, turns, starts, actions, act: perform, gates, budgets, epic, label, estimate, finish, failed }: Parts): Hono {
   const app = new Hono();
   app.use(bodyLimit({ maxSize: 1024 * 1024, onError: (context) => failure(context, 400, "invalid-request", "The body is larger than 1 MiB.") }));
@@ -169,7 +181,7 @@ export function api({ workspaces, kiroshi, turns, starts, actions, act: perform,
       const isForNobody = given["delegated"] !== true && ["owner", "launch-id", "thread", "project"].every((name) => given[name] === undefined);
       return failure(context, 400, "invalid-request", isMissingForThread ? "for-thread: A delegated start must name the thread it is for." : isForNobody ? "owner: Name the owner, or the thread or the project that says it." : firstProblem(request.error));
     }
-    const answer = await starts.request(workspace, request.data);
+    const answer = asOf02(await starts.request(workspace, request.data));
     return "error" in answer ? context.json({ error: answer.error } satisfies ErrorAnswer, answer.status) : context.json(answer);
   });
 
@@ -184,7 +196,7 @@ export function api({ workspaces, kiroshi, turns, starts, actions, act: perform,
       }
       wait = Number(rawWait);
     }
-    const answer = await starts.read(workspace, context.req.param("start"), wait, context.req.raw.signal);
+    const answer = asOf02(await starts.read(workspace, context.req.param("start"), wait, context.req.raw.signal));
     return "error" in answer ? context.json({ error: answer.error } satisfies ErrorAnswer, answer.status) : context.json(answer);
   });
 

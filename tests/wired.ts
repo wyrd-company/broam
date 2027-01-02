@@ -1,5 +1,9 @@
 import { Budgets, COVERING, unsound } from "../src/budgets/budgets.ts";
+import { Combining } from "../src/budgets/combining.ts";
 import { Counting } from "../src/budgets/counting.ts";
+import { estimatesBy } from "../src/budgets/estimates.ts";
+import { followDivision } from "../src/budgets/from-owners.ts";
+import { Reporting } from "../src/budgets/reporting.ts";
 import { Changes } from "../src/changes/changes.ts";
 import { nextReset, Standings, type Going } from "../src/decisions/standing.ts";
 import { Labels } from "../src/labels/labels.ts";
@@ -14,6 +18,7 @@ export interface Wired {
   readonly budgets: Budgets;
   readonly labels: Labels;
   readonly pools: Pools;
+  readonly combining: Combining;
   readonly standings: Standings;
   readonly changes: Changes;
 }
@@ -22,18 +27,23 @@ export function wired(store: Store, source: Pick<Xolotl, "accounts" | "intervals
   const budgets = new Budgets(store);
   const labels = new Labels(store, () => budgets.now().covers, now);
   const purposes = purposesOf(store, labels);
-  const counting = new Counting(store, { budgets, held: () => labels.withLabels(going().held), releases: () => going().releases ?? [] });
-  const pools = new Pools(store, source, [], purposes, counting, now, (until, onlyFrom) => settleRemovals(store, labels, until, onlyFrom));
-  const standings: Standings = new Standings({ pools, budgets, labels, store, purposes, going, corrections: [], clock: now });
+  const combining = new Combining({ store, corrections: [], runSpans: () => going().runSpans ?? [], releases: () => going().releases ?? [], limitedSince: () => budgets.limitedSince() });
+  const counting = new Counting(store, { budgets, lent: (from, to) => new Map([...combining.capacities.lent(from, to)].map(([id, usd]) => [store.books.pathOf(id), usd])) });
+  const pools = new Pools(store, source, [], purposes, counting, combining, now, (until, onlyFrom) => settleRemovals(store, labels, until, onlyFrom), (at) => new Reporting(store, combining.capacities).pruning(at));
+  const standings: Standings = new Standings({ pools, budgets, labels, combining, store, purposes, going, corrections: [], clock: now });
   const changes = new Changes(store, {
     problem: () => unsound(budgets.now(), (workspace) => store.isJoined(workspace)),
     follow: (change, action) => {
       labels.follow(change, COVERING.includes(action));
       if (action === "workspace.remove") pools.settleRemovals();
     },
+    mirror: () => {
+      const { division, covers } = budgets.now();
+      followDivision(store, division, covers, estimatesBy(store.estimates()), now());
+    },
     nextReset: () => nextReset(standings.now),
     lastWeekEnd: () => pools.lastWeekEnd(),
     isChangedSince: (change) => labels.history().isChangedSince(change),
   }, now);
-  return { store, budgets, labels, pools, standings, changes };
+  return { store, budgets, labels, pools, combining, standings, changes };
 }

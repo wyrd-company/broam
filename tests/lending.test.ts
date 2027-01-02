@@ -33,7 +33,7 @@ suite("budgets that lend each other, as people and agents meet it", () => {
   test("a budget goes on past its share, the page says from whom and until when, and a lender that needs its share ends it", serving(async (broam) => {
     await twoBudgets(broam);
     await broam.work(MONDAY + 3.5 * DAY, { one: 0.24, two: 0.1 });
-    // Storefront used 20 and Docs 8. Docs leaves 13 and Unassigned 40 by their pace, and a quarter of that is lent.
+    // Storefront used 20 and Docs 8. Docs has 22 left and Unassigned 40, and half of that is lent.
     await broam.work(MONDAY + 3.5 * DAY + 6 * HOUR, { one: 1, two: 0.1 });
     const page = await division(broam);
     const { state, loan, used, forecast, reasons } = own(page, "storefront");
@@ -42,7 +42,7 @@ suite("budgets that lend each other, as people and agents meet it", () => {
     assert.deepEqual(loan!.from.map(({ budget }) => budget).sort(), ["docs", "unassigned"]);
     assert.equal(Math.round(loan!.from.reduce((sum, { lent }) => sum + lent, 0) * 10), Math.round(loan!.borrowed * 10));
     assert.deepEqual(loan!.from.map(({ budget, lent }) => own(page, budget).lent - lent), [0, 0]);
-    assert.ok(loan!["open-now"] > 1 && loan!["by-the-reset"] > loan!["open-now"]);
+    assert.ok(loan!["open-now"] > 20 && loan!["by-the-reset"] >= loan!["open-now"], JSON.stringify(loan));
     // It lands beyond its share, and nobody else's forecast changes for it.
     assert.ok(forecast! > 40 && own(page, "docs").forecast! < 22, `${forecast}`);
     assert.ok(page.pools[0]!.forecast! <= 90);
@@ -54,9 +54,9 @@ suite("budgets that lend each other, as people and agents meet it", () => {
     assert.deepEqual([own(after, "storefront").state, own(after, "storefront").loan!["open-now"], own(after, "docs").state], ["closed", 0, "open"]);
     const { gates } = await broam.automation<GateList>("GET", "/v1/gates");
     const [gate] = gates;
-    assert.match(gate!.reasons[0]!.text, /^Storefront has used its 20% of Claude's week and [\d.]+% borrowed$/u);
-    assert.equal(gate!.reasons[0]!.text.includes(` ${own(after, "storefront").loan!.borrowed}% borrowed`), true, "the reason and the page say the same");
-    assert.deepEqual(gate!.reopens, { at: "2027-03-08T09:00:00Z", about: false });
+    assert.deepEqual(gate!.reasons.map(({ text }) => text), ["Storefront has used its 20% rolling share"]);
+    // By then what it used on the first day, and so its loan, is more than seven days ago.
+    assert.ok(gate!.reopens!.about && Date.parse(gate!.reopens!.at) / 1000 > MONDAY + WEEK + DAY && Date.parse(gate!.reopens!.at) / 1000 < MONDAY + WEEK + 2 * DAY, JSON.stringify(gate!.reopens));
 
     // It lends again, and then enough comes together before the week ends.
     await broam.change("lending.save", { budget: "unassigned", lends: true });
@@ -134,14 +134,17 @@ suite("budgets that lend each other, as people and agents meet it", () => {
     await until(async () => (await broam.person("threads", { threads: [{ workspace: broam.box.id, thread: `turn-${turns - 1}` }] })).threads.length === 1);
     await broam.halt();
     const store = broam.turns();
-    const claims = store.claims().map(({ parts }) => parts["claude/7d"]);
+    const claims = store.claims().map(({ usd }) => usd! / 10);
     store.close();
     // The page rounds what is open to a tenth.
-    assert.ok(claims.every((part) => part === 0.5) && claims.length >= Math.ceil((open - 0.05) / 0.5) && claims.length <= Math.ceil((open + 0.05) / 0.5), `${claims.length} of ${turns} turns share ${open}%: ${claims}`);
+    assert.ok(claims.every((part) => Math.abs(part - 0.5) < 0.01) && claims.length >= Math.ceil((open - 0.05) / 0.5) && claims.length <= Math.ceil((open + 0.05) / 0.5), `${claims.length} of ${turns} turns share ${open}%: ${claims}`);
   }));
 
   /** Four days in which a thread of the workspace used 30% of Claude's week. */
-  const fourDays = ({ xolotl: { reads, log }, clock, box }: Serving): void => {
+  const fourDays = (serving: Serving): void => {
+    const { xolotl: { reads, log }, clock, box } = serving;
+    // The weeks of the others are next to nothing beside Claude's.
+    serving.learnsAs = 0.1;
     const { now } = clock;
     const { resetsAt, ...window } = reads.shift()!.windows[0]!;
     const began = resetsAt! - WEEK;
@@ -157,7 +160,7 @@ suite("budgets that lend each other, as people and agents meet it", () => {
     const { serving } = broam;
     const storefront = async (): Promise<Slice> => own((await serving.person("budgets", {})).division, "storefront");
     await until(async () => (await serving.broam.look(), (await storefront()).used > 28));
-    // It has used 5 points more than its share, and Unassigned lends a third of its 65.
+    // It has used 5 points more than its share, and Unassigned lends half of its 65.
     await serving.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 25 }] });
     const before = await storefront();
     assert.equal(before.state, "open", JSON.stringify(before));
@@ -174,7 +177,7 @@ suite("budgets that lend each other, as people and agents meet it", () => {
     const held = desk.send("second");
     assert.equal((await desk.over("second", held)).failure?.class, "usage_limit");
     await broam.isHeld("second");
-    assert.deepEqual((await broam.held()).map(({ state, reasons, reopens }) => [state, reasons.map(({ text }) => text), reopens!.about]), [["waiting", ["Storefront has used its 25% of Claude's week"], false]]);
+    assert.deepEqual((await broam.held()).map(({ state, reasons, reopens }) => [state, reasons.map(({ text }) => text), reopens!.about]), [["waiting", ["Storefront has used its 25% rolling share"], true]]);
     await serving.change("lending.save", { budget: "unassigned", lends: true });
     await until(() => desk.story("second").at(-1) === "completed");
     assert.deepEqual([desk.story("second"), serving.said], [["refused", "completed"], []]);

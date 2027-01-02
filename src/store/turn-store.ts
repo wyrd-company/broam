@@ -2,9 +2,10 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 
 import type { Release, Root } from "../allowances/releases.ts";
-import type { BudgetId, Gate, GateState, KnownProvider, PoolId, ReadyWork, StartId } from "../interface/v0-2/http-api.generated.ts";
+import type { BudgetGate, ProviderGuard } from "../interface/http-api.generated.ts";
+import type { BudgetId, GateState, KnownProvider, PoolId, ReadyWork, StartId } from "../interface/v0-2/http-api.generated.ts";
 import { intervalAt, WEEK, type Seconds } from "../pools/types.ts";
-import type { StartStatus, StoredStart } from "../starts/types.ts";
+import { NOT_RESERVED, NOT_WOKEN, type StartStatus, type StoredStart } from "../starts/types.ts";
 import { classifyRunSpan, runOriginOf, type QuestionHeldRunOf } from "../turns/origin.ts";
 import type { Claim, Decided, Hold, Milliseconds, Model, PendingSend, Question, RunOrigin, RunSpan, RunSpanKind, StoredRunSpan, ThreadRead, Wait } from "../turns/types.ts";
 import { Database, type Row, type Tables } from "./database.ts";
@@ -142,7 +143,7 @@ export interface ThreadStartRecord {
   readonly at: Seconds;
 }
 
-/** Last observed gate state (or `"removed"` for a removed budget) and publication acknowledgement for one `(budget, pool)` gate. */
+/** Last observed state of a gate, and what of it was acknowledged: a budget's on combined capacity, whose `pool` is empty, or a limit's guard, whose `budget` is. `"removed"` is for a budget that is gone. */
 export type StoredGateState =
   | {
       readonly budget: BudgetId;
@@ -150,7 +151,7 @@ export type StoredGateState =
       readonly state: GateState;
       readonly number: number;
       readonly at: Seconds;
-      readonly gate: Gate;
+      readonly gate: BudgetGate | ProviderGuard;
       readonly publishedNumber: number;
     }
   | {
@@ -169,7 +170,7 @@ CREATE TABLE IF NOT EXISTS turn (
   workspace TEXT NOT NULL, run TEXT NOT NULL, thread TEXT NOT NULL, decision TEXT NOT NULL, at INTEGER NOT NULL, why TEXT, clearSince INTEGER, end_acted INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (workspace, run)
 ) STRICT, WITHOUT ROWID;
--- What is remembered of a thread of which something waits: "waiting", "sent", "left" or "passed", after a run that began at a time in milliseconds. "reasons" and "reopens" are JSON, as an answer gives them. "is_person" is 1 once Broam confirmed the held run was begun by a person rather than automation. "ended_move" is the highest move number already ended locally for this wait.
+-- What is remembered of a thread of which something waits: "waiting", "sent", "left" or "passed", after a run that began at a time in milliseconds. "reasons" and "reopens" are JSON, as an answer gives them. "is_person" is always 0 since 0.3.0. "ended_move" is the highest move number already ended locally for this wait.
 CREATE TABLE IF NOT EXISTS wait (
   workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL, began INTEGER NOT NULL, state TEXT NOT NULL,
   since INTEGER NOT NULL, pool TEXT NOT NULL, reasons TEXT NOT NULL, reopens TEXT, model TEXT,
@@ -180,14 +181,15 @@ CREATE TABLE IF NOT EXISTS wait (
 CREATE TABLE IF NOT EXISTS hold (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, thread TEXT NOT NULL, state TEXT NOT NULL, gone_at INTEGER, hold TEXT NOT NULL) STRICT;
 CREATE INDEX IF NOT EXISTS hold_of_thread ON hold (workspace, thread);
 CREATE INDEX IF NOT EXISTS hold_there ON hold (state) WHERE state <> 'gone';
--- What is set aside for each run that goes on a loan or on a ready release, which "releases" names as JSON: {pool: release}. "run" is NULL until T3 Code shows it, and "after" is the thread's latest run before it. "parts" is JSON: {pool: percent}.
+-- What is set aside in US dollars for each run that goes on a loan or on a ready release, which "release" names. "usd" is NULL where nobody knew it. "run" is NULL until T3 Code shows it, and "after" is the thread's latest run before it. "slice" is the sub-slice of the budget.
 CREATE TABLE IF NOT EXISTS claim (
-  workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT, after TEXT, at INTEGER NOT NULL, ended_at INTEGER, budget TEXT NOT NULL, parts TEXT NOT NULL, releases TEXT NOT NULL
+  workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT, after TEXT, at INTEGER NOT NULL, ended_at INTEGER, budget TEXT NOT NULL,
+  slice TEXT, usd REAL, release TEXT
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS claim_of_run ON claim (workspace, thread, coalesce(run, ''));
 -- Automated continuations, moves, and queue resumes that Broam dispatched and has not yet seen begin, keyed strictly by message ID.
 CREATE TABLE IF NOT EXISTS pending_send (
-  workspace TEXT NOT NULL, thread TEXT NOT NULL, message_id TEXT NOT NULL, at INTEGER NOT NULL, budget TEXT NOT NULL, pools TEXT NOT NULL,
+  workspace TEXT NOT NULL, thread TEXT NOT NULL, message_id TEXT NOT NULL, at INTEGER NOT NULL, budget TEXT NOT NULL,
   PRIMARY KEY (workspace, thread, message_id)
 ) STRICT, WITHOUT ROWID;
 -- When a hook of a provider instance asked last, in milliseconds, how many turns went ahead without asking since, and when the first and the last of them began. The row without an instance has when the setup command ran.
@@ -219,20 +221,22 @@ CREATE TABLE IF NOT EXISTS start (
   thread_id TEXT,
   command_id TEXT,
   message_id TEXT,
-  reserved TEXT NOT NULL,
-  releases TEXT NOT NULL,
   run_id TEXT,
   run_began_at INTEGER,
   run_ended_at INTEGER,
   labelled_at INTEGER,
   withdrawn_at INTEGER,
   child_gone INTEGER NOT NULL DEFAULT 0,
-  -- What is set aside for it of combined capacity, in US dollars. How often its thread was woken for it, how often in vain although it was told, when last, and from when on it is tried again.
+  -- What it is expected to use of combined capacity, in US dollars, or NULL while nobody knows. It is set aside as long as "is_reserved" is 1. How often its thread was woken for it, how often in vain although it was told, when last, when T3 Code took that message, and from when on it is tried again.
   expected_usd REAL,
   wake_attempt INTEGER NOT NULL DEFAULT 0,
   delivered_unused_attempts INTEGER NOT NULL DEFAULT 0,
   woken_at INTEGER,
+  told_at INTEGER,
   next_try_at INTEGER,
+  is_reserved INTEGER NOT NULL DEFAULT 0,
+  -- The ready release that is to pay for it.
+  release TEXT,
   UNIQUE (workspace, request_id)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS start_of_thread ON start (workspace, thread_id) WHERE thread_id IS NOT NULL;
@@ -242,7 +246,7 @@ CREATE INDEX IF NOT EXISTS start_waiting ON start (created_at) WHERE status = 'w
 -- Those of a thread that is woken when there is room.
 CREATE INDEX IF NOT EXISTS start_queued ON start (created_at) WHERE status = 'queued';
 CREATE INDEX IF NOT EXISTS start_waiting_active ON start (last_asked_at, created_at) WHERE status = 'waiting';
-CREATE INDEX IF NOT EXISTS start_reserved ON start (admitted_at) WHERE status = 'admitted' AND reserved <> '{}';
+CREATE INDEX IF NOT EXISTS start_reserved ON start (admitted_at) WHERE status = 'admitted' AND is_reserved = 1;
 CREATE INDEX IF NOT EXISTS start_delegated_unmatched ON start (workspace, for_thread, request_id) WHERE delegated = 1 AND status = 'admitted' AND thread_id IS NULL;
 CREATE INDEX IF NOT EXISTS start_delegated_seen ON start (workspace, thread_id) WHERE delegated = 1 AND thread_id IS NOT NULL;
 -- Observed spans of runs per thread, shared by start reservations (by Broam clock seconds) and interval reserve accounting (by write-once ms timestamps gated by when Broam recorded them). kind ("ordinary", "start", "asked") and need_number follow strictly from the run's message ID; need_admitted_at is written once only when the begin hook admits a question run.
@@ -267,9 +271,9 @@ CREATE TABLE IF NOT EXISTS question (
   agent TEXT, session TEXT, model TEXT, bound_from INTEGER, state TEXT NOT NULL,
   PRIMARY KEY (workspace, thread)
 ) STRICT, WITHOUT ROWID;
--- Present state of each budget's gate on each weekly pool and what was last acknowledged by NATS.
--- From 0.3.0 on a budget has one gate for all pools, whose "pool" is empty, and a pool's guard has an empty "budget". "gate" is NULL until the first pass has found a gate that an update took over.
--- One row per (budget, pool), updated in the transaction that finds a change so pending events never pile up.
+-- Present state of each budget's gate and of each limit's guard, and what was last acknowledged by NATS.
+-- A budget has one gate for all limits, whose "pool" is empty, and a limit's guard has an empty "budget". "gate" is NULL until the first pass has found a gate that an update took over.
+-- One row each, updated in the transaction that finds a change so pending events never pile up.
 CREATE TABLE IF NOT EXISTS gate_state (
   budget TEXT NOT NULL,
   pool TEXT NOT NULL,
@@ -280,7 +284,7 @@ CREATE TABLE IF NOT EXISTS gate_state (
   published_number INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (budget, pool)
 ) STRICT, WITHOUT ROWID;
--- What ready work was given of what a weekly pool would leave over, in the order in which it was. "work" is what was marked, as JSON. "idle_since" is since when none of its threads runs. "launches" is 1 when a workspace is told to begin the work with the launch ID, and "has_begun" once a run with that ID has begun. "is_done" is 1 on the last one of a workflow that has left the order.
+-- What ready work was given, in US dollars and in the order in which it was: of a week's windfall, or with an empty provider of what all of them together have left. "work" is what was marked, as JSON. "idle_since" is since when none of its threads runs. "launches" is 1 when a workspace is told to begin the work with the launch ID, and "has_begun" once a run with that ID has begun. "is_done" is 1 on the last one of a workflow that has left the order.
 CREATE TABLE IF NOT EXISTS release (
   number INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT NOT NULL, work TEXT NOT NULL,
   provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, amount REAL NOT NULL, at INTEGER NOT NULL, ended_at INTEGER,
@@ -373,10 +377,10 @@ export class TurnStore {
     return this.#db.all("SELECT * FROM wait ORDER BY since, began, run").map(waitOf);
   }
 
-  keepWait({ workspace, thread, run, began, state, since, pool, reasons, reopens, model, isPersonRun, isAutomation, endedMove }: Wait): void {
+  keepWait({ workspace, thread, run, began, state, since, pool, reasons, reopens, model, isAutomation, endedMove }: Wait): void {
     this.#db.run(
       "INSERT OR REPLACE INTO wait VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      workspace, thread, run, began, state, since, pool, JSON.stringify(reasons), reopens === null ? null : JSON.stringify(reopens), model, isPersonRun ? 1 : 0, isAutomation ? 1 : 0, endedMove ?? null,
+      workspace, thread, run, began, state, since, pool, JSON.stringify(reasons), reopens === null ? null : JSON.stringify(reopens), model, 0, isAutomation ? 1 : 0, endedMove ?? null,
     );
   }
 
@@ -414,14 +418,14 @@ export class TurnStore {
   // What runs that go on a loan have set aside.
 
   claims(): Claim[] {
-    return this.#db.all("SELECT workspace, thread, run, after, at, ended_at AS endedAt, budget, parts, releases FROM claim ORDER BY at, rowid").map((row) => ({ ...(row as unknown as Claim), parts: JSON.parse(row["parts"] as string) as Claim["parts"], releases: JSON.parse(row["releases"] as string) as NonNullable<Claim["releases"]> }));
+    return this.#db.all("SELECT workspace, thread, run, after, at, ended_at AS endedAt, budget, slice, usd, release FROM claim ORDER BY at, rowid") as unknown as Claim[];
   }
 
   /** Puts a claim in the place of another one, or of none. Without `to`, that one is gone. */
   moveClaim(from: Pick<Claim, "workspace" | "thread" | "run">, to?: Claim): void {
     this.#db.transaction(() => {
       this.#db.run("DELETE FROM claim WHERE workspace = ? AND thread = ? AND run IS ?", from.workspace, from.thread, from.run);
-      if (to !== undefined) this.#db.run("INSERT OR REPLACE INTO claim VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", to.workspace, to.thread, to.run, to.after, to.at, to.endedAt, to.budget, JSON.stringify(to.parts), JSON.stringify(to.releases ?? {}));
+      if (to !== undefined) this.#db.run("INSERT OR REPLACE INTO claim (workspace, thread, run, after, at, ended_at, budget, slice, usd, release) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", to.workspace, to.thread, to.run, to.after, to.at, to.endedAt, to.budget, to.slice ?? null, to.usd, to.release ?? null);
     });
   }
 
@@ -433,31 +437,19 @@ export class TurnStore {
   // Automated continuations, moves, and queue resumes dispatched by Broam and not yet seen to begin, keyed by message ID.
 
   pendingSends(): PendingSend[] {
-    return this.#db
-      .all("SELECT workspace, thread, message_id AS messageId, at, budget, pools FROM pending_send ORDER BY at, message_id")
-      .map((row) => ({ ...(row as unknown as PendingSend), pools: JSON.parse(row["pools"] as string) as readonly PoolId[] }));
+    return this.#db.all("SELECT workspace, thread, message_id AS messageId, at, budget FROM pending_send ORDER BY at, message_id") as unknown as PendingSend[];
   }
 
   pendingSendsOfThread(workspace: string, thread: string): PendingSend[] {
-    return this.#db
-      .all("SELECT workspace, thread, message_id AS messageId, at, budget, pools FROM pending_send WHERE workspace = ? AND thread = ? ORDER BY at, message_id", workspace, thread)
-      .map((row) => ({ ...(row as unknown as PendingSend), pools: JSON.parse(row["pools"] as string) as readonly PoolId[] }));
+    return this.#db.all("SELECT workspace, thread, message_id AS messageId, at, budget FROM pending_send WHERE workspace = ? AND thread = ? ORDER BY at, message_id", workspace, thread) as unknown as PendingSend[];
   }
 
   pendingSendsOfWorkspace(workspace: string): PendingSend[] {
-    return this.#db
-      .all("SELECT workspace, thread, message_id AS messageId, at, budget, pools FROM pending_send WHERE workspace = ? ORDER BY at, message_id", workspace)
-      .map((row) => ({ ...(row as unknown as PendingSend), pools: JSON.parse(row["pools"] as string) as readonly PoolId[] }));
+    return this.#db.all("SELECT workspace, thread, message_id AS messageId, at, budget FROM pending_send WHERE workspace = ? ORDER BY at, message_id", workspace) as unknown as PendingSend[];
   }
 
-  putPendingSend({ workspace, thread, messageId, at, budget, pools }: PendingSend): void {
-    if (pools.length === 0) return;
-    this.#db.run(
-      `INSERT INTO pending_send (workspace, thread, message_id, at, budget, pools)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (workspace, thread, message_id) DO UPDATE SET budget = excluded.budget, pools = excluded.pools`,
-      workspace, thread, messageId, at, budget, JSON.stringify(pools),
-    );
+  putPendingSend({ workspace, thread, messageId, at, budget }: PendingSend): void {
+    this.#db.run("INSERT INTO pending_send (workspace, thread, message_id, at, budget) VALUES (?, ?, ?, ?, ?) ON CONFLICT (workspace, thread, message_id) DO UPDATE SET budget = excluded.budget", workspace, thread, messageId, at, budget);
   }
 
   deletePendingSend(workspace: string, thread: string, messageId: string): boolean {
@@ -508,8 +500,9 @@ export class TurnStore {
       `INSERT INTO start (
         id, workspace, request_id, owner, work_type, models, requested_thread, for_thread, delegated, launch_id, workflow,
         status, created_at, last_asked_at, admitted_at, chosen_instance, chosen_model, thread_id, command_id, message_id,
-        reserved, releases, run_id, run_began_at, run_ended_at, labelled_at, withdrawn_at, is_named, project
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        is_reserved, expected_usd, release, run_id, run_began_at, run_ended_at, labelled_at, withdrawn_at, is_named, project,
+        wake_attempt, delivered_unused_attempts, woken_at, told_at, next_try_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (id) DO UPDATE SET
         owner = excluded.owner,
         status = excluded.status,
@@ -521,13 +514,19 @@ export class TurnStore {
         thread_id = excluded.thread_id,
         command_id = excluded.command_id,
         message_id = excluded.message_id,
-        reserved = excluded.reserved,
-        releases = excluded.releases,
+        is_reserved = excluded.is_reserved,
+        expected_usd = excluded.expected_usd,
+        release = excluded.release,
         run_id = excluded.run_id,
         run_began_at = excluded.run_began_at,
         run_ended_at = excluded.run_ended_at,
         labelled_at = excluded.labelled_at,
-        withdrawn_at = excluded.withdrawn_at`,
+        withdrawn_at = excluded.withdrawn_at,
+        wake_attempt = excluded.wake_attempt,
+        delivered_unused_attempts = excluded.delivered_unused_attempts,
+        woken_at = excluded.woken_at,
+        told_at = excluded.told_at,
+        next_try_at = excluded.next_try_at`,
       start.id,
       start.workspace,
       start.requestId,
@@ -548,8 +547,9 @@ export class TurnStore {
       start.threadId,
       start.commandId,
       start.messageId,
-      JSON.stringify(start.reserved),
-      JSON.stringify(start.releases),
+      start.isReserved ? 1 : 0,
+      start.expectedUsd,
+      start.release,
       start.runId,
       start.runBeganAt,
       start.runEndedAt,
@@ -557,6 +557,11 @@ export class TurnStore {
       start.withdrawnAt,
       start.isNamed ? 1 : 0,
       start.project,
+      start.wakeAttempt,
+      start.unusedAttempts,
+      start.wokenAt,
+      start.toldAt,
+      start.nextTryAt,
     );
   }
 
@@ -590,7 +595,7 @@ export class TurnStore {
 
   /** Has a start lose its ready work for good. Its request ID is free again, because whoever asks with that next gets another start. */
   takeStart(id: StartId, at: Seconds): void {
-    this.#db.run("UPDATE start SET status = 'taken', request_id = id, reserved = '{}', releases = '{}', withdrawn_at = ? WHERE id = ?", at, id);
+    this.#db.run("UPDATE start SET status = 'taken', request_id = id, is_reserved = 0, release = NULL, withdrawn_at = ? WHERE id = ?", at, id);
   }
 
   /** The starts of a thread that lost their ready work. */
@@ -606,9 +611,9 @@ export class TurnStore {
     return this.#db.all("SELECT * FROM start WHERE status = 'waiting' ORDER BY created_at ASC, rowid ASC").map(startRowOf);
   }
 
-  /** Only active waiting starts whose caller asked more recently than `askedAfter`, in FIFO order. */
-  activeWaitingStarts(askedAfter: Seconds): StoredStart[] {
-    return this.#db.all("SELECT * FROM start WHERE status = 'waiting' AND last_asked_at > ? ORDER BY created_at ASC, rowid ASC", askedAfter).map(startRowOf);
+  /** Every start that waits for room, in the order in which they began to: those that somebody asked for since a time, and those whose thread is woken. */
+  startsInLine(askedAfter: Seconds): StoredStart[] {
+    return this.#db.all("SELECT * FROM start WHERE status = 'queued' OR (status = 'waiting' AND last_asked_at > ?) ORDER BY created_at ASC, rowid ASC", askedAfter).map(startRowOf);
   }
 
   /** Admitted starts currently holding a narrowed budget's one place (unbegun within the begin window, or with an unended run). */
@@ -636,7 +641,7 @@ export class TurnStore {
       return this.#db
         .all(
           `SELECT * FROM start
-           WHERE status = 'admitted' AND reserved <> '{}'
+           WHERE status = 'admitted' AND is_reserved = 1
              AND (
                (run_id IS NULL AND admitted_at > ?)
                OR (run_id IS NOT NULL AND (run_ended_at IS NULL OR run_ended_at >= ?))
@@ -647,60 +652,33 @@ export class TurnStore {
         )
         .map(startRowOf);
     }
-    return this.#db.all("SELECT * FROM start WHERE status = 'admitted' AND reserved <> '{}' ORDER BY coalesce(admitted_at, created_at) ASC, rowid ASC").map(startRowOf);
+    return this.#db.all("SELECT * FROM start WHERE status = 'admitted' AND is_reserved = 1 ORDER BY coalesce(admitted_at, created_at) ASC, rowid ASC").map(startRowOf);
   }
 
   /**
-   * Durably clears `reserved` on starts whose reservation is over (expired before begin, ended and counted past
-   * `through`, or admitted before the reserved pool's present period began — including unended orphaned runs after a
-   * weekly reset) while keeping the start row intact for replays and automatic moves.
+   * Durably gives back what is set aside for starts that did not begin in time, for those whose run has ended and was
+   * counted until `through`, and for a run whose end nobody saw for a week. The start itself stays, for whoever asks again.
    */
-  settleReservations(through: Seconds, unbegunBefore: Seconds, poolBeganAt: ReadonlyMap<PoolId, Seconds | null>, weekAgo: Seconds): number {
+  settleReservations(through: Seconds, unbegunBefore: Seconds, weekAgo: Seconds): number {
     return this.#db.transaction(() => {
-      let settled = 0;
-      settled += this.#db.run(
-        "UPDATE start SET reserved = '{}' WHERE status = 'admitted' AND reserved <> '{}' AND run_id IS NULL AND admitted_at <= ?",
-        unbegunBefore,
+      const settled = this.#db.run(
+        "UPDATE start SET is_reserved = 0 WHERE status = 'admitted' AND is_reserved = 1 AND (iif(run_id IS NULL, admitted_at <= ?, run_ended_at < ?) OR admitted_at < ?)",
+        unbegunBefore, intervalAt(through), weekAgo,
       );
-      settled += this.#db.run(
-        "UPDATE start SET reserved = '{}' WHERE status = 'admitted' AND reserved <> '{}' AND run_id IS NOT NULL AND run_ended_at IS NOT NULL AND run_ended_at < ?",
-        intervalAt(through),
-      );
-      if (poolBeganAt.size > 0) {
-        const rows = this.#db.all("SELECT id, admitted_at, reserved FROM start WHERE status = 'admitted' AND reserved <> '{}'");
-        for (const row of rows) {
-          const admittedAt = row["admitted_at"] as Seconds | null;
-          if (admittedAt === null) continue;
-          const reserved = JSON.parse(row["reserved"] as string) as Record<PoolId, number>;
-          const kept: Record<PoolId, number> = {};
-          let dropped = false;
-          for (const [poolId, amount] of Object.entries(reserved)) {
-            if (poolBeganAt.has(poolId)) {
-              const beganAt = poolBeganAt.get(poolId)!;
-              if (beganAt === null || admittedAt < beganAt) {
-                dropped = true;
-                continue;
-              }
-            } else if (admittedAt < weekAgo) {
-              dropped = true;
-              continue;
-            }
-            kept[poolId] = amount;
-          }
-          if (dropped) {
-            this.#db.run("UPDATE start SET reserved = ? WHERE id = ?", JSON.stringify(kept), row["id"] as string);
-            settled += 1;
-          }
-        }
-      }
+      // Of a delegate that T3 Code has deleted nothing is asked again.
       this.#db.run(
         `DELETE FROM start
-         WHERE delegated = 1 AND child_gone = 1 AND reserved = '{}'
+         WHERE delegated = 1 AND child_gone = 1 AND is_reserved = 0
            AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = start.workspace AND wait.thread = start.thread_id)
            AND NOT EXISTS (SELECT 1 FROM question WHERE question.workspace = start.workspace AND question.thread = start.thread_id AND question.state <> 'gone')`,
       );
       return settled;
     });
+  }
+
+  /** The starts for which a thread was woken and that have not begun. */
+  wokenStarts(): StoredStart[] {
+    return this.#db.all("SELECT * FROM start WHERE status = 'admitted' AND woken_at IS NOT NULL AND run_id IS NULL ORDER BY created_at ASC, rowid ASC").map(startRowOf);
   }
 
   unbegunStartsForThread(workspace: string, thread: string): StoredStart[] {
@@ -729,7 +707,7 @@ export class TurnStore {
       this.#db.run("UPDATE start SET child_gone = 1 WHERE workspace = ? AND thread_id = ? AND delegated = 1", workspace, thread);
       this.#db.run(
         `DELETE FROM start
-         WHERE workspace = ? AND thread_id = ? AND delegated = 1 AND child_gone = 1 AND reserved = '{}'
+         WHERE workspace = ? AND thread_id = ? AND delegated = 1 AND child_gone = 1 AND is_reserved = 0
            AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = start.workspace AND wait.thread = start.thread_id)
            AND NOT EXISTS (SELECT 1 FROM question WHERE question.workspace = start.workspace AND question.thread = start.thread_id AND question.state <> 'gone')`,
         workspace,
@@ -849,7 +827,7 @@ export class TurnStore {
            run_id = coalesce(run_id, ?),
            run_began_at = coalesce(run_began_at, ?),
            message_id = coalesce(message_id, ?),
-           reserved = CASE WHEN ? = 1 THEN '{}' ELSE reserved END
+           is_reserved = CASE WHEN ? = 1 THEN 0 ELSE is_reserved END
        WHERE id = ?`,
       threadId, runId, beganAt, messageId, clearReserved ? 1 : 0, id,
     );
@@ -869,8 +847,8 @@ export class TurnStore {
 
   endWorkspaceStarts(workspace: string, at: Seconds): void {
     this.#db.transaction(() => {
-      this.#db.run("UPDATE start SET status = 'withdrawn', withdrawn_at = coalesce(withdrawn_at, ?) WHERE workspace = ? AND (status = 'waiting' OR (status = 'admitted' AND launch_id IS NOT NULL AND run_id IS NULL))", at, workspace);
-      this.#db.run("UPDATE start SET reserved = '{}', run_ended_at = CASE WHEN run_id IS NOT NULL THEN coalesce(run_ended_at, ?) ELSE run_ended_at END WHERE workspace = ?", at, workspace);
+      this.#db.run("UPDATE start SET status = 'withdrawn', withdrawn_at = coalesce(withdrawn_at, ?) WHERE workspace = ? AND (status IN ('waiting', 'queued') OR (status = 'admitted' AND launch_id IS NOT NULL AND run_id IS NULL))", at, workspace);
+      this.#db.run("UPDATE start SET is_reserved = 0, run_ended_at = CASE WHEN run_id IS NOT NULL THEN coalesce(run_ended_at, ?) ELSE run_ended_at END WHERE workspace = ?", at, workspace);
       this.#db.run("UPDATE run_span SET ended_at = ?, ended_ms = max(began_ms, ? * 1000) WHERE workspace = ? AND ended_at IS NULL", at, at, workspace);
     });
   }
@@ -918,8 +896,8 @@ export class TurnStore {
           threadId: thread,
           commandId: null,
           messageId,
-          reserved: {},
-          releases: {},
+          ...NOT_RESERVED,
+          ...NOT_WOKEN,
           runId: null,
           runBeganAt: null,
           runEndedAt: null,
@@ -987,17 +965,17 @@ export class TurnStore {
     );
   }
 
-  // Gate event state (one row per budget × weekly pool).
+  // Gate event state (one row per budget, and one per limit).
 
   gateStates(): StoredGateState[] {
     return this.#db
-      .all("SELECT budget, pool, state, number, at, gate, published_number FROM gate_state WHERE state <> 'removed' ORDER BY budget ASC, pool ASC")
+      .all("SELECT budget, pool, state, number, at, gate, published_number FROM gate_state WHERE state <> 'removed' AND gate IS NOT NULL ORDER BY budget ASC, pool ASC")
       .map(gateStateRowOf);
   }
 
   pendingGateStates(): StoredGateState[] {
     return this.#db
-      .all("SELECT budget, pool, state, number, at, gate, published_number FROM gate_state WHERE published_number < number ORDER BY number ASC, budget ASC, pool ASC")
+      .all("SELECT budget, pool, state, number, at, gate, published_number FROM gate_state WHERE published_number < number AND (gate IS NOT NULL OR state = 'removed') ORDER BY number ASC, budget ASC, pool ASC")
       .map(gateStateRowOf);
   }
 
@@ -1009,7 +987,7 @@ export class TurnStore {
       const [work, item] = [JSON.parse(row["work"] as string) as ReadyWork, row["item"] as string];
       return {
         id: `release-${row["number"]}`, item, work, amount: row["amount"] as number, at: row["at"] as Seconds, endedAt: row["ended_at"] as Seconds | null,
-        limit: { provider: row["provider"] as KnownProvider, account: row["account"] as string, window: row["window"] as string },
+        limit: row["provider"] === "" ? null : { provider: row["provider"] as KnownProvider, account: row["account"] as string, window: row["window"] as string },
         to: work.kind === "owner" ? { owner: work.owner } : { roots: this.#rootsOf(item) },
         hasRun: row["has_run"] === 1, idleSince: row["idle_since"] as Seconds | null, launch: row["launch"] as string, launchNumber: row["launch_number"] as number, launches: row["launches"] === 1, hasBegun: row["has_begun"] === 1, isDone: row["is_done"] === 1,
       };
@@ -1020,7 +998,7 @@ export class TurnStore {
   }
 
   addRelease({ item, work, limit, amount, at, idleSince, launch, launchNumber, launches }: Pick<StoredRelease, "item" | "work" | "limit" | "amount" | "at" | "idleSince" | "launch" | "launchNumber" | "launches">): void {
-    this.#db.run("INSERT INTO release (item, work, provider, account, window, amount, at, idle_since, launch, launch_number, launches) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", item, JSON.stringify(work), limit.provider, limit.account, limit.window, amount, at, idleSince, launch, launchNumber, launches ? 1 : 0);
+    this.#db.run("INSERT INTO release (item, work, provider, account, window, amount, at, idle_since, launch, launch_number, launches) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", item, JSON.stringify(work), limit?.provider ?? "", limit?.account ?? "", limit?.window ?? "", amount, at, idleSince, launch, launchNumber, launches ? 1 : 0);
   }
 
   /** Writes down what became of a release. */
@@ -1054,80 +1032,26 @@ export class TurnStore {
   /**
    * Atomically compares the current gates with what was last recorded: seeds newly seen open gates without publishing,
    * increments a gate's sequence number in place whenever its state changes (without touching unchanged rows so pending
-   * retries keep the exact same ID and payload), marks every recorded gate of a budget absent from `currentBudgets` as
-   * `"removed"` (whether its pool is present or absent) so `broam.gate.removed` is published with the same retry
-   * guarantees, leaves gates of surviving budgets on temporarily absent pools unchanged, and announces restored gates
-   * anew when a removal is undone. Returns `true` when at least one gate has an unacknowledged change to publish.
+   * retries keep the exact same ID and payload), and marks the gate of every budget that is gone as `"removed"` so
+   * `broam.gate.removed` is published with the same retry guarantees. A limit that is not there now keeps its row, and a
+   * gate that an update took over gets its content once it is found in the state that it had. Returns `true` when at
+   * least one gate has an unacknowledged change to publish.
    */
-  syncGates(gates: readonly Gate[], currentBudgets: ReadonlySet<BudgetId>, at: Seconds): boolean {
+  syncGates(gates: readonly (BudgetGate | ProviderGuard)[], at: Seconds): boolean {
     return this.#db.transaction(() => {
-      const existing = new Map<string, { readonly budget: BudgetId; readonly pool: PoolId; readonly state: string; readonly number: number; readonly publishedNumber: number }>();
-      for (const row of this.#db.all("SELECT budget, pool, state, number, published_number FROM gate_state")) {
-        const budget = row["budget"] as BudgetId;
-        const pool = row["pool"] as PoolId;
-        existing.set(`${budget}\n${pool}`, {
-          budget,
-          pool,
-          state: row["state"] as string,
-          number: row["number"] as number,
-          publishedNumber: row["published_number"] as number,
-        });
-      }
-      const seen = new Set<string>();
-      let hasPending = false;
+      const existing = new Map(this.#db.all("SELECT budget, pool, state, number, gate IS NULL AS is_bare FROM gate_state").map((row) => [`${row["budget"]}\n${row["pool"]}`, row]));
       for (const gate of gates) {
-        const key = `${gate.budget}\n${gate.pool}`;
-        seen.add(key);
-        const prev = existing.get(key);
-        if (prev === undefined) {
-          const number = gate.state === "open" ? 0 : 1;
-          this.#db.run(
-            "INSERT INTO gate_state (budget, pool, state, number, at, gate, published_number) VALUES (?, ?, ?, ?, ?, ?, 0)",
-            gate.budget,
-            gate.pool,
-            gate.state,
-            number,
-            at,
-            JSON.stringify(gate),
-          );
-          if (number > 0) hasPending = true;
-        } else if (prev.state !== gate.state) {
-          const next = prev.number + 1;
-          this.#db.run(
-            "UPDATE gate_state SET state = ?, number = ?, at = ?, gate = ? WHERE budget = ? AND pool = ?",
-            gate.state,
-            next,
-            at,
-            JSON.stringify(gate),
-            gate.budget,
-            gate.pool,
-          );
-          hasPending = true;
-        } else if (prev.publishedNumber < prev.number) {
-          hasPending = true;
-        }
+        const [budget, pool] = gate.kind === "budget" ? [gate.budget, ""] : ["", gate.pool];
+        const prev = existing.get(`${budget}\n${pool}`);
+        existing.delete(`${budget}\n${pool}`);
+        if (prev === undefined) this.#db.run("INSERT INTO gate_state (budget, pool, state, number, at, gate, published_number) VALUES (?, ?, ?, ?, ?, ?, 0)", budget, pool, gate.state, gate.state === "open" ? 0 : 1, at, JSON.stringify(gate));
+        else if (prev["state"] !== gate.state) this.#db.run("UPDATE gate_state SET state = ?, number = number + 1, at = ?, gate = ? WHERE budget = ? AND pool = ?", gate.state, at, JSON.stringify(gate), budget, pool);
+        else if (prev["is_bare"] === 1) this.#db.run("UPDATE gate_state SET gate = ? WHERE budget = ? AND pool = ?", JSON.stringify(gate), budget, pool);
       }
-      for (const [key, prev] of existing) {
-        if (seen.has(key)) continue;
-        if (prev.state === "removed") {
-          if (prev.publishedNumber < prev.number) hasPending = true;
-          continue;
-        }
-        if (!currentBudgets.has(prev.budget)) {
-          const next = prev.number + 1;
-          this.#db.run(
-            "UPDATE gate_state SET state = 'removed', number = ?, at = ?, gate = NULL WHERE budget = ? AND pool = ?",
-            next,
-            at,
-            prev.budget,
-            prev.pool,
-          );
-          hasPending = true;
-        } else if (prev.publishedNumber < prev.number) {
-          hasPending = true;
-        }
+      for (const { budget, state } of existing.values()) {
+        if (budget !== "" && state !== "removed") this.#db.run("UPDATE gate_state SET state = 'removed', number = number + 1, at = ?, gate = NULL WHERE budget = ? AND pool = ''", at, budget!);
       }
-      return hasPending;
+      return this.#db.get("SELECT 1 FROM gate_state WHERE published_number < number AND (gate IS NOT NULL OR state = 'removed') LIMIT 1") !== undefined;
     });
   }
 
@@ -1164,11 +1088,12 @@ export class TurnStore {
       this.#db.run(
         `DELETE FROM start
          WHERE (
-           (delegated = 1 AND child_gone = 1 AND reserved = '{}')
+           (delegated = 1 AND child_gone = 1 AND is_reserved = 0)
            OR (
              coalesce(withdrawn_at, admitted_at, created_at) < ?
              AND NOT (status = 'waiting' AND last_asked_at >= ?)
-             AND NOT (status = 'admitted' AND reserved <> '{}' AND run_id IS NOT NULL AND run_ended_at IS NULL)
+             AND status <> 'queued'
+             AND NOT (status = 'admitted' AND is_reserved = 1 AND run_id IS NOT NULL AND run_ended_at IS NULL)
              AND NOT (delegated = 1 AND thread_id IS NOT NULL AND child_gone = 0)
              AND NOT (status = 'admitted' AND launch_id IN (SELECT launch FROM release))
            )
@@ -1200,12 +1125,10 @@ const maxDefined = (a: number | undefined, b: number | undefined): number | unde
 
 const preserveWait = (before: Wait | null, next: Wait): Wait => {
   if (before === null || before.run !== next.run) return next;
-  const isPersonRun = before.isPersonRun || next.isPersonRun;
   const isAutomation = before.isAutomation || next.isAutomation;
   const endedMove = maxDefined(before.endedMove, next.endedMove);
   return {
     ...next,
-    ...(isPersonRun ? { isPersonRun: true } : {}),
     ...(isAutomation ? { isAutomation: true } : {}),
     ...(endedMove === undefined ? {} : { endedMove }),
   };
@@ -1244,8 +1167,14 @@ const startRowOf = (row: Row): StoredStart => ({
   threadId: row["thread_id"] as string | null,
   commandId: row["command_id"] as string | null,
   messageId: row["message_id"] as string | null,
-  reserved: JSON.parse(row["reserved"] as string) as Readonly<Record<PoolId, number>>,
-  releases: JSON.parse(row["releases"] as string) as Readonly<Record<PoolId, string>>,
+  isReserved: row["is_reserved"] === 1,
+  expectedUsd: row["expected_usd"] as number | null,
+  release: row["release"] as string | null,
+  wakeAttempt: row["wake_attempt"] as number,
+  unusedAttempts: row["delivered_unused_attempts"] as number,
+  wokenAt: row["woken_at"] as Seconds | null,
+  toldAt: row["told_at"] as Seconds | null,
+  nextTryAt: row["next_try_at"] as Seconds | null,
   runId: row["run_id"] as string | null,
   runBeganAt: row["run_began_at"] as Seconds | null,
   runEndedAt: row["run_ended_at"] as Seconds | null,
@@ -1263,14 +1192,13 @@ const gateStateRowOf = (row: Row): StoredGateState => {
   };
   const state = row["state"] as GateState | "removed";
   if (state === "removed") return { ...base, state: "removed", gate: null };
-  return { ...base, state, gate: JSON.parse(row["gate"] as string) as Gate };
+  return { ...base, state, gate: JSON.parse(row["gate"] as string) as BudgetGate | ProviderGuard };
 };
 
-const waitOf = ({ reasons, reopens, is_person: isPerson, is_automation: isAutomation, ended_move: endedMove, ...row }: Row): Wait => ({
+const waitOf = ({ reasons, reopens, is_person: _, is_automation: isAutomation, ended_move: endedMove, ...row }: Row): Wait => ({
   ...(row as unknown as Wait),
   reasons: JSON.parse(reasons as string) as Wait["reasons"],
   reopens: reopens === null ? null : (JSON.parse(reopens as string) as Wait["reopens"]),
-  ...(isPerson === 1 ? { isPersonRun: true } : {}),
   ...(isAutomation === 1 ? { isAutomation: true } : {}),
   ...(endedMove == null ? {} : { endedMove: endedMove as number }),
 });

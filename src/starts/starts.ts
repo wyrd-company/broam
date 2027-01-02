@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { NEARLY } from "../budgets/payments.ts";
 import { budgetFor, UNASSIGNED, type WorkFor } from "../budgets/division.ts";
 import type { Held } from "../budgets/waiting.ts";
 import { isCurrentStanding, type TurnStartContext } from "../decisions/blockers.ts";
-import { isOfPeriod, liveClaims } from "../decisions/claims.ts";
-import { budgetName, decide, drawnOn, furthestBehind, reserveFor, type NarrowedHolder, type Stands } from "../decisions/decisions.ts";
+import { liveClaims } from "../decisions/claims.ts";
+import { budgetName, decide, drawnOn, reserveFor, roomOf, weekOf, type Asked, type NarrowedHolder, type Stands } from "../decisions/decisions.ts";
 import type { GoingClaim } from "../decisions/standing.ts";
 import type {
   AdmittedDelegation,
@@ -15,7 +16,6 @@ import type {
   KnownProvider,
   Label,
   Owner,
-  PoolId,
   Reopening,
   StartAnswer,
   StartId,
@@ -23,18 +23,20 @@ import type {
   WaitingStart,
   WorkType,
 } from "../interface/v0-2/http-api.generated.ts";
+import type { StartFacts } from "../labels/attribution.ts";
 import { ancestorsFrom, type There } from "../labels/labels.ts";
 import type { Log } from "../log.ts";
 import { providerName, type Corrections } from "../pools/limits.ts";
 import { DAY, intervalAt, MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { DRIVERS, providerOf } from "../sources/sessions.ts";
-import type { ProviderModel } from "../sources/t3code.ts";
+import type { ProviderModel, T3Code } from "../sources/t3code.ts";
 import type { Place, Store, Thread } from "../store/store.ts";
 import { readObserved, recordRunsFromRead, type TurnStore } from "../store/turn-store.ts";
 import { classifyRunSpan } from "../turns/origin.ts";
 import type { Milliseconds, Model, RunRead, RunSpan, ThreadRead, ThreadSeen } from "../turns/types.ts";
 import type { WorkspacePicture } from "../workspaces/workspaces.ts";
-import type { Launch, LaunchLookup, StartRefusal, StoredStart } from "./types.ts";
+import { NOT_RESERVED, NOT_WOKEN, type Launch, type LaunchLookup, type StartRefusal, type StoredStart } from "./types.ts";
+import { afterTime, Waking, type Reach } from "./waking.ts";
 
 /** How long a waiting start stays active after its caller last asked. Asking again puts it back. */
 export const WAITING_FOR = 10 * MINUTE;
@@ -66,8 +68,8 @@ const listed = (names: readonly string[]): string => new Intl.ListFormat("en-GB"
  * Whether an admitted start's reservation has already expired or been released before its run began, judged strictly
  * on Broam's own clock and recorded state (never a T3 Code server's clock). Once released, it never comes back.
  */
-const isExpiredBeforeBegin = (start: Pick<StoredStart, "admittedAt" | "runId" | "reserved">, now: Seconds): boolean =>
-  start.runId === null && (Object.keys(start.reserved).length === 0 || (start.admittedAt !== null && now >= start.admittedAt + BEGINS_WITHIN));
+const isExpiredBeforeBegin = (start: Pick<StoredStart, "admittedAt" | "runId" | "isReserved">, now: Seconds): boolean =>
+  start.runId === null && (!start.isReserved || (start.admittedAt !== null && now >= start.admittedAt + BEGINS_WITHIN));
 
 /**
  * Derives a start's ID deterministically from `(workspace, requestId)` via SHA-256 over length-prefixed UTF-8 parts,
@@ -116,7 +118,11 @@ export function delegatedRequestIdOf(threadId: string): string | null {
 /** What says whom a start is for when nobody named that: its thread, or else its type of work, or where the thread will be. T3 Code records the one that delegates as its parent. */
 const thereOf = ({ id, threadId, requestedThread, workType, project, delegated, forThread }: StoredStart): There => ({ thread: threadId ?? requestedThread ?? id, type: workType, project, parent: delegated ? forThread : null });
 
-/** Active waiting ordinary starts as `Held[]` for `going.held` (lending spare and borrowing turns), also right after a restart. */
+/** What a start says of the thread that it is for. T3 Code records the one that delegates as its parent. */
+export const factsOf = ({ owner, isNamed, requestedThread, threadId, delegated, forThread, project, workType }: Pick<StoredStart, "owner" | "isNamed" | "requestedThread" | "threadId" | "delegated" | "forThread" | "project" | "workType">): StartFacts =>
+  ({ owner: isNamed && owner !== "" ? owner : null, thread: requestedThread ?? threadId, parent: delegated ? forThread : null, project, workType: workType === "" ? null : workType });
+
+/** Waiting ordinary starts as `Held[]` for `going.held` (lending spare and borrowing turns), also right after a restart: those that somebody asks for, and those for which a thread is woken. */
 export function waitingStartsOf(
   starts: readonly StoredStart[],
   providerFor: (workspace: string, instance: string) => KnownProvider | null,
@@ -125,7 +131,7 @@ export function waitingStartsOf(
 ): Held[] {
   const out: Held[] = [];
   for (const start of starts) {
-    if (start.status !== "waiting" || start.launchId !== null || now >= start.lastAskedAt + WAITING_FOR || !isHeldWorkspace(start.workspace)) continue;
+    if ((start.status !== "queued" && (start.status !== "waiting" || now >= start.lastAskedAt + WAITING_FOR)) || start.launchId !== null || !isHeldWorkspace(start.workspace)) continue;
     const label: Label = {
       owner: { value: start.owner, from: "thread" },
       "work-type": { value: start.workType, from: "thread" },
@@ -143,7 +149,7 @@ export function waitingStartsOf(
         model,
         goesOn: true,
         label,
-        ...(start.isNamed ? {} : { follows: thereOf(start) }),
+        start: factsOf(start),
         ...(overrideThread === undefined ? {} : { overrideThread }),
       });
     }
@@ -158,9 +164,12 @@ export function startClaimsOf(
   now: Seconds,
   isRunning: (start: StoredStart) => boolean = () => false,
   otherRunsOf?: (workspace: string, thread: string, from?: Seconds) => readonly RunSpan[],
+  /** What each counts for. Whoever has nothing to say it with has the background find it. */
+  placeOf: (start: StoredStart) => Pick<GoingClaim, "budget" | "slice"> = () => ({ budget: "" }),
+  providerFor: (workspace: string, instance: string) => KnownProvider | null = () => null,
 ): GoingClaim[] {
   const all: GoingClaim[] = starts.flatMap((start): GoingClaim[] => {
-    if (start.status !== "admitted" || start.admittedAt === null || Object.keys(start.reserved).length === 0) return [];
+    if (start.status !== "admitted" || start.admittedAt === null || !start.isReserved) return [];
     const otherRuns =
       start.threadId !== null && start.runId !== null && start.runBeganAt !== null && otherRunsOf !== undefined
         ? otherRunsOf(start.workspace, start.threadId, intervalAt(start.runBeganAt))
@@ -174,11 +183,11 @@ export function startClaimsOf(
       at: start.admittedAt,
       beganAt: start.runBeganAt,
       endedAt: start.runEndedAt,
-      budget: start.owner,
-      "work-type": start.workType,
-      ...(start.isNamed ? {} : { follows: thereOf(start) }),
-      parts: start.reserved,
-      releases: start.releases,
+      ...placeOf(start),
+      start: factsOf(start),
+      usd: start.expectedUsd,
+      release: start.release,
+      provider: start.chosen === null ? null : providerFor(start.workspace, start.chosen.instance),
       isReservation: true,
       ...(otherRuns === undefined || otherRuns.length === 0 ? {} : { otherRuns }),
       isRunning: isRunning(start),
@@ -202,6 +211,7 @@ export interface StartServer {
   readonly drivers: Readonly<Record<string, KnownProvider>>;
   readonly agentOf: (instance: string) => CodingAgent | null;
   readonly read: (thread: string, signal: AbortSignal) => Promise<ThreadRead | null>;
+  readonly goOn?: T3Code["goOn"];
 }
 
 export interface Parts {
@@ -213,8 +223,12 @@ export interface Parts {
   readonly through: () => Seconds;
   readonly corrections: Corrections;
   readonly place: (workspace: string, thread: string) => Place | undefined;
-  /** What work is for now that has no owner of its own. */
+  /** What work is for now that has no owner of its own, as 0.2 speaks of it. */
   readonly labelOf: (workspace: string, there: There) => Label;
+  /** What a start counts for now. */
+  readonly placeOf: (workspace: string, start: StartFacts) => Pick<Asked, "budget" | "slice" | "work-type">;
+  /** Whether the thread of an agent can be woken now. It can when it has no run in progress and nothing blocks its own next turn. */
+  readonly reach?: (workspace: string, thread: string) => Reach;
   /** Whether budgets hold this workspace right now (limits set and workspace held). */
   readonly isHeld: (workspace: string) => boolean;
   readonly isRunning: (workspace: string, thread: string, run: string) => boolean;
@@ -233,8 +247,16 @@ export interface Parts {
 }
 
 type Evaluated =
-  | ({ readonly admitted: true; readonly chosen: Model } & Pick<StoredStart, "reserved" | "releases">)
+  | ({ readonly admitted: true; readonly chosen: Model } & Pick<StoredStart, "isReserved" | "expectedUsd" | "release">)
   | { readonly admitted: false; readonly reasons: readonly Blocker[]; readonly reopens: Reopening | null };
+
+/** A request of an agent can ask to be woken, which the routes of 0.2 do not know. */
+export type Request = StartRequest & { readonly wake?: boolean };
+/** A start whose thread is woken when it can begin. */
+export type QueuedStart = Omit<WaitingStart, "status"> & { readonly status: "queued"; readonly "queued-at": string };
+/** A start that nobody is woken for any more. Asked for again, it is queued at the end. */
+export type EndedStart = Pick<WaitingStart, "start" | "request-id" | "owner" | "budget"> & { readonly status: "expired" | "cancelled"; readonly text: string };
+export type Answered = StartAnswer | QueuedStart | EndedStart;
 
 /** Admits automated work, holds waiting starts and reservations, and hands each start's label and models to its run. */
 export class Starts {
@@ -245,9 +267,24 @@ export class Starts {
   readonly #inspectAgain = new Set<string>();
   readonly #stop = new AbortController();
   readonly #work = new Set<Promise<unknown>>();
+  readonly #waking: Waking;
 
   constructor(parts: Parts) {
     this.#parts = parts;
+    this.#waking = new Waking({
+      ...parts,
+      stop: this.#stop.signal,
+      freed: () => {
+        this.review();
+        this.#parts.onChanged?.("freed");
+      },
+    });
+  }
+
+  /** Sends what is still to be sent to threads that were woken. It is called whenever a start was admitted, and every few seconds. */
+  #wakeThreads(): void {
+    if (this.#stop.signal.aborted) return;
+    for (const work of this.#waking.work()) this.#track(work, "A thread is not woken");
   }
 
   async stop(): Promise<void> {
@@ -279,7 +316,7 @@ export class Starts {
   waitingHeld(): Held[] {
     const now = this.#parts.now();
     return waitingStartsOf(
-      this.#parts.store.activeWaitingStarts(now - WAITING_FOR).map((start) => this.#asOfNow(start)),
+      this.#parts.store.startsInLine(now - WAITING_FOR).map((start) => this.#asOfNow(start)),
       (workspace, instance) => this.#providerOf(workspace, instance),
       (workspace) => this.#parts.isHeld(workspace),
       now,
@@ -296,39 +333,37 @@ export class Starts {
       now,
       (start) => start.runId !== null && start.threadId !== null && this.#parts.server(start.workspace)?.isConnected === true && this.#parts.isRunning(start.workspace, start.threadId, start.runId),
       (workspace, thread, from) => this.#parts.store.runSpansOfThread(workspace, thread, from),
+      (start) => {
+        const { budget, slice = null } = this.#parts.placeOf(start.workspace, factsOf(start));
+        return { budget, slice };
+      },
+      (workspace, instance) => this.#providerOf(workspace, instance),
     );
   }
 
   /** Admitted starts currently holding a narrowed budget's one place (unbegun within the begin window, or with an unended run). */
   narrowedHolders(): NarrowedHolder[] {
     const now = this.#parts.now();
-    const standing = this.#parts.standing();
     const joined = new Set(this.#parts.known.workspaces().map(({ id }) => id));
     const out: NarrowedHolder[] = [];
     for (const start of this.#parts.store.activeNarrowedStarts(now - BEGINS_WITHIN)) {
       if (!joined.has(start.workspace) || !this.#parts.isHeld(start.workspace) || start.chosen === null || start.admittedAt === null) continue;
       // In-progress runs in an out-of-reach workspace do not hold narrowed places; unbegun starts keep their 10-minute limit.
       if (start.runId !== null && this.#parts.workspacePicture?.(start.workspace) === "out-of-reach") continue;
-      const provider = this.#providerOf(start.workspace, start.chosen.instance);
-      if (provider === null) continue;
-      const pools = drawnOn(standing, provider, start.chosen.model, this.#parts.corrections)
-        .filter(({ kind, resetsAt }) => kind === "weekly" && resetsAt !== null)
-        .map(({ id }) => id);
-      if (pools.length === 0) continue;
+      if (this.#providerOf(start.workspace, start.chosen.instance) === null) continue;
       out.push({
         startId: start.id,
         workspace: start.workspace,
         thread: start.threadId ?? "",
         run: start.runId,
         at: start.admittedAt,
-        budget: budgetFor(standing.division, workFor(this.#asOfNow(start))),
-        pools,
+        budget: this.#parts.placeOf(start.workspace, factsOf(start)).budget,
       });
     }
     return out;
   }
 
-  /** Durably clears reservations that have expired, been counted past their ending interval, or crossed a weekly reset. */
+  /** Durably clears reservations that have expired or been counted past their ending interval. */
   settle(): number {
     return this.#parts.store.transaction(() => this.#settleReservationsInTx(this.#parts.now()));
   }
@@ -363,12 +398,17 @@ export class Starts {
   }
 
   #settleReservationsInTx(now: Seconds): number {
-    const standing = this.#parts.standing();
-    const poolBeganAt = new Map<PoolId, Seconds | null>();
-    for (const pool of standing.pools.values()) {
-      if (pool.kind === "weekly") poolBeganAt.set(pool.id, pool.beganAt);
+    const { store } = this.#parts;
+    let settled = 0;
+    // Where a thread was woken and began nothing, the start goes back to its place, or ends.
+    for (const start of store.wokenStarts()) {
+      // Without its thread nobody begins it.
+      const after = this.#parts.reach?.(start.workspace, start.forThread!) === "gone" ? { ...start, ...NOT_RESERVED, status: "withdrawn" as const, withdrawnAt: now } : afterTime(start, now);
+      if (after === null) continue;
+      store.putStart(after);
+      settled++;
     }
-    return this.#parts.store.settleReservations(this.#parts.through(), now - BEGINS_WITHIN, poolBeganAt, now - WEEK);
+    return settled + store.settleReservations(this.#parts.through(), now - BEGINS_WITHIN, now - WEEK);
   }
 
   /**
@@ -384,8 +424,18 @@ export class Starts {
     const withdrawn: StartId[] = [];
     // What each one that is admitted sets aside is gone for those behind it, also in this.
     const standing = this.#parts.standing();
-    for (const stored of this.#parts.store.activeWaitingStarts(now - WAITING_FOR)) {
+    for (const stored of this.#parts.store.startsInLine(now - WAITING_FOR)) {
       if (!joined.has(stored.workspace)) continue;
+      if (stored.status === "queued") {
+        const reach = this.#parts.reach?.(stored.workspace, stored.forThread!) ?? "away";
+        if (reach === "gone") {
+          this.#parts.store.putStart({ ...stored, status: "withdrawn", withdrawnAt: now });
+          withdrawn.push(stored.id);
+          continue;
+        }
+        // One whose thread cannot be told keeps its place and holds up nobody behind it.
+        if (reach !== "open" || (stored.nextTryAt !== null && now < stored.nextTryAt)) continue;
+      }
       const start = this.#asOfNow(stored);
       if (start.owner !== stored.owner) this.#followWorkflow(start);
       if (start.launchId !== null && (this.#parts.launch?.(start.launchId) == null || this.#holderOf(start.launchId, start.workspace) !== null)) {
@@ -396,7 +446,7 @@ export class Starts {
       }
       const evaluated = this.#evaluate(start, now, standing);
       if (evaluated.admitted) {
-        this.#admitInTx(start, evaluated, now);
+        this.#admitInTx(start, evaluated, now, stored.status === "queued");
         admitted.push(start.id);
       } else if (start.owner !== stored.owner) this.#parts.store.putStart(start);
     }
@@ -419,9 +469,12 @@ export class Starts {
   }
 
   /** Handles `POST /v1/starts`: idempotent by `(workspace, request-id)`, atomic FIFO admission and reservation. */
-  async request(workspace: string, request: StartRequest): Promise<StartAnswer | StartRefusal> {
+  async request(workspace: string, request: Request): Promise<Answered | StartRefusal> {
     if (request.delegated === true && request.thread !== undefined) {
       return { status: 400, error: { code: "invalid-request", message: "A delegated start creates a new thread and cannot name an existing thread." } };
+    }
+    if (request.wake === true && request["for-thread"] === undefined) {
+      return { status: 400, error: { code: "invalid-request", message: "Broam wakes the thread in for-thread, and the request names none." } };
     }
     const { store } = this.#parts;
     const unasked = store.startByRequest(workspace, request["request-id"]) === null ? await this.#askAboutMissing(workspace, request.models) : new Set<string>();
@@ -429,19 +482,19 @@ export class Starts {
     let workflowRecord: { readonly workflow: string; readonly owner: Owner; readonly at: Seconds } | null = null;
     let notify: "refresh" | "freed" | null = null;
 
-    const outcome = store.transaction((): StartAnswer | StartRefusal => {
+    const outcome = store.transaction((): Answered | StartRefusal => {
       const now = this.#parts.now();
       const joined = new Set(this.#parts.known.workspaces().map(({ id }) => id));
       // A person can have removed it while T3 Code was asked. Everything else that decides is read from here on, too.
       if (!joined.has(workspace)) return UNKNOWN_TOKEN;
 
-      const settleAndAnswer = (target: StoredStart, changedWaiting: boolean): StartAnswer | StartRefusal => {
+      const settleAndAnswer = (target: StoredStart, changedWaiting: boolean): Answered | StartRefusal => {
         const queue = this.#admitQueueInTx(now, joined);
         admittedIds = queue.admitted;
         const current = store.start(target.id)!;
-        if (current.status === "withdrawn") return this.#afterLaunch(current);
+        if (current.status === "withdrawn" || current.status === "expired") return this.#afterLaunch(current);
         if (current.status === "admitted") {
-          notify = queue.admitted.length > 0 || queue.settledAny || Object.keys(current.reserved).length > 0 ? "refresh" : null;
+          notify = queue.admitted.length > 0 || queue.settledAny || current.isReserved ? "refresh" : null;
           return this.#admittedAnswer(current);
         }
         const evaluated = this.#evaluate(current, now);
@@ -458,7 +511,7 @@ export class Starts {
       const existing = store.startByRequest(workspace, request["request-id"]);
       if (existing !== null) {
         if (existing.status === "admitted") return this.#admittedAnswer(existing);
-        if (existing.status === "withdrawn") {
+        if (existing.status === "withdrawn" || existing.status === "expired") {
           if (existing.launchId !== null) {
             const checked = this.#checkLaunch(workspace, existing.isNamed ? existing.owner : null, existing.workflow, existing.models, existing.launchId);
             if ("status" in checked) return checked;
@@ -466,7 +519,7 @@ export class Starts {
           }
           const revived: StoredStart = {
             ...existing,
-            status: "waiting",
+            status: request.wake === true && existing.forThread !== null ? "queued" : "waiting",
             createdAt: now,
             lastAskedAt: now,
             admittedAt: null,
@@ -474,8 +527,8 @@ export class Starts {
             threadId: null,
             commandId: null,
             messageId: null,
-            reserved: {},
-            releases: {},
+            ...NOT_RESERVED,
+            ...NOT_WOKEN,
             withdrawnAt: null,
           };
           store.reviveStart(revived);
@@ -483,6 +536,9 @@ export class Starts {
         }
         // Existing waiting start: refresh lastAskedAt and run the shared FIFO admission pass.
         const wasInactive = this.#askedAgainInTx(existing, now);
+        // Whoever asks says anew whether its thread is to be woken. The place stays.
+        const isToWake = request.wake ?? existing.status === "queued";
+        if (isToWake !== (existing.status === "queued") && existing.forThread !== null) store.putStart({ ...store.start(existing.id)!, status: isToWake ? "queued" : "waiting" });
         return settleAndAnswer(store.start(existing.id)!, wasInactive);
       }
 
@@ -531,7 +587,7 @@ export class Starts {
         delegated: request.delegated === true,
         launchId: request["launch-id"] ?? null,
         workflow: request.workflow ?? null,
-        status: "waiting",
+        status: request.wake === true ? "queued" : "waiting",
         createdAt: now,
         lastAskedAt: now,
         admittedAt: null,
@@ -539,8 +595,8 @@ export class Starts {
         threadId: null,
         commandId: null,
         messageId: null,
-        reserved: {},
-        releases: {},
+        ...NOT_RESERVED,
+        ...NOT_WOKEN,
         runId: null,
         runBeganAt: null,
         runEndedAt: null,
@@ -553,6 +609,7 @@ export class Starts {
     });
 
     for (const id of admittedIds) this.#wake(id);
+    this.#wakeThreads();
     // Record workflow history asynchronously off the decision path; syncPending recovers any crash before commit.
     if (workflowRecord !== null && !("error" in outcome)) {
       const { workflow, owner, at } = workflowRecord;
@@ -564,21 +621,22 @@ export class Starts {
 
   /** Keeps that a waiting start was asked for. One that nobody had asked for in ten minutes has lost its place, so it goes behind those that wait. Gives whether it had. */
   #askedAgainInTx(start: StoredStart, now: Seconds): boolean {
-    const hasLostPlace = now >= start.lastAskedAt + WAITING_FOR;
+    // One whose thread is woken waits whether or not anybody asks.
+    const hasLostPlace = start.status === "waiting" && now >= start.lastAskedAt + WAITING_FOR;
     if (hasLostPlace) this.#parts.store.reviveStart({ ...start, createdAt: now, lastAskedAt: now });
     else this.#parts.store.touchStartAsked(start.id, Math.max(start.lastAskedAt, now));
     return hasLostPlace;
   }
 
   /** Handles `GET /v1/starts/{start}?wait=N`: returns immediately if admitted, or waits up to `waitSeconds`. */
-  async read(workspace: string, id: StartId, waitSeconds: number, signal?: AbortSignal): Promise<StartAnswer | StartRefusal> {
+  async read(workspace: string, id: StartId, waitSeconds: number, signal?: AbortSignal): Promise<Answered | StartRefusal> {
     const deadline = Date.now() + waitSeconds * 1000;
     let notifiedRevive = false;
     for (;;) {
       let admittedIds: readonly StartId[] = [];
       let settledAny = false;
       let shouldRevive = false;
-      const snapshot = this.#parts.store.transaction((): StartAnswer | StartRefusal | { readonly waiting: WaitingStart } => {
+      const snapshot = this.#parts.store.transaction((): Answered | StartRefusal | { readonly waiting: WaitingStart | QueuedStart } => {
         const now = this.#parts.now();
         const joined = new Set(this.#parts.known.workspaces().map(({ id: ws }) => ws));
         if (!joined.has(workspace)) {
@@ -586,7 +644,7 @@ export class Starts {
         }
         const current = this.#parts.store.startOfWorkspace(workspace, id);
         if (current === null) return UNKNOWN_START;
-        if (current.status === "withdrawn" || current.status === "taken") return this.#afterLaunch(current);
+        if (["withdrawn", "expired", "taken"].includes(current.status)) return this.#afterLaunch(current);
         if (current.status === "admitted") return this.#admittedAnswer(current);
         if (this.#askedAgainInTx(current, now)) shouldRevive = true;
 
@@ -596,7 +654,7 @@ export class Starts {
 
         const after = this.#parts.store.startOfWorkspace(workspace, id)!;
         if (after.status === "admitted") return this.#admittedAnswer(after);
-        if (after.status === "withdrawn") return this.#afterLaunch(after);
+        if (after.status === "withdrawn" || after.status === "expired") return this.#afterLaunch(after);
         const evaluated = this.#evaluate(after, now);
         if (evaluated.admitted) {
           const admitted = this.#admitInTx(after, evaluated, now);
@@ -607,6 +665,7 @@ export class Starts {
       });
 
       for (const admittedId of admittedIds) this.#wake(admittedId);
+      if (admittedIds.length > 0) this.#wakeThreads();
       if (admittedIds.length > 0) {
         this.#parts.onChanged?.("refresh");
       } else if (settledAny) {
@@ -635,7 +694,7 @@ export class Starts {
     let freed = false;
     const refused = store.transaction((): StartRefusal | null => {
       const current = store.startOfWorkspace(workspace, id);
-      if (current === null || current.status === "withdrawn" || current.status === "taken") {
+      if (current === null || ["withdrawn", "expired", "taken"].includes(current.status)) {
         return UNKNOWN_START;
       }
       if (current.runId !== null) {
@@ -651,8 +710,8 @@ export class Starts {
         };
       }
       const now = this.#parts.now();
-      freed = current.status === "waiting" || current.status === "admitted" || Object.keys(current.reserved).length > 0;
-      store.putStart({ ...current, status: "withdrawn", reserved: {}, releases: {}, withdrawnAt: now });
+      freed = true;
+      store.putStart({ ...current, ...NOT_RESERVED, status: "withdrawn", withdrawnAt: now });
       return null;
     });
     if (refused !== null) return refused;
@@ -672,6 +731,7 @@ export class Starts {
     for (const id of [...admitted, ...withdrawn]) this.#wake(id);
     if (admitted.length > 0) this.#parts.onChanged?.("refresh");
     else if (settledAny) this.#parts.onChanged?.("freed");
+    this.#wakeThreads();
   }
 
   /** Ends waiting starts and reservations of a removed workspace, waking any long-pollers and freeing room. */
@@ -698,25 +758,23 @@ export class Starts {
     return false;
   }
 
-  /** Returns live reserved pools and any pending start label for an already-matched run (used when T3 Code reports a run already active). */
+  /** Returns what the start says of its thread, as long as that is not written there, for an already-matched run (used when T3 Code reports a run already active). */
   startContext(workspace: string, thread: string, run: string): TurnStartContext | null {
     const matched = this.#parts.store.unendedStartsForThread(workspace, thread).find((one) => one.runId === run && one.owner !== "");
     if (matched === undefined) return null;
-    const reservedPools = matched.status === "admitted" ? this.#liveReservedPools(matched) : undefined;
     const needsLabel = this.#needsPendingLabel(matched, thread, matched.runBeganAt ?? matched.createdAt);
     return {
       startId: matched.id,
       run,
       isAutomation: true,
-      ...(reservedPools === undefined ? {} : { reservedPools }),
-      ...(needsLabel ? { label: labelOf(matched) } : {}),
+      ...(needsLabel ? { start: factsOf(matched) } : {}),
     };
   }
 
   /**
    * Matches a run synchronously on the hook path (`Turns.#decide`): records run evidence in `TurnStore` strictly on
-   * Broam's own clock, starts background thread labeling if needed, and returns live reserved pools plus any pending
-   * start label.
+   * Broam's own clock, starts background thread labeling if needed, and returns which start it is with what that
+   * says of its thread, as long as that is not written there.
    */
   matchRun(workspace: string, thread: Pick<Thread, "id" | "parent">, run: Pick<RunRead, "id" | "message">, at?: Seconds): TurnStartContext | null {
     // Broam's own follow-up messages (questions, post-question carry-ons, continuations, overrides, and moves) are
@@ -757,11 +815,6 @@ export class Starts {
       if (matched === null) return;
 
       const expiredBeforeBegin = isExpiredBeforeBegin(matched, now);
-      const hasLiveReservation =
-        !expiredBeforeBegin &&
-        matched.runEndedAt === null &&
-        Object.keys(matched.reserved).length > 0;
-      const reservedPools = hasLiveReservation ? this.#liveReservedPools(matched) : undefined;
       if (matched.runId === null) {
         store.markStartBegun(matched.id, thread.id, run.id, now, run.message, expiredBeforeBegin);
       } else if (matched.messageId === null && run.message !== "") {
@@ -773,22 +826,11 @@ export class Starts {
         startId: matched.id,
         run: run.id,
         isAutomation: true,
-        ...(reservedPools === undefined ? {} : { reservedPools }),
-        ...(needsLabel ? { label: labelOf(matched) } : {}),
+        ...(needsLabel ? { start: factsOf(matched) } : {}),
       };
     });
     if (labelStart !== null) this.#label(labelStart, thread.id);
     return result;
-  }
-
-  /** Weekly pools on which room is set aside for an admitted start in its budget or a loan, for the present period (never across a reset). What a ready release is to pay for depends on that. */
-  #liveReservedPools(start: Pick<StoredStart, "admittedAt" | "reserved" | "releases">): ReadonlySet<PoolId> | undefined {
-    const pools = this.#parts.standing().pools;
-    const live = Object.keys(start.reserved).filter((poolId) => {
-      const beganAt = pools.get(poolId)?.beganAt ?? null;
-      return start.releases[poolId] === undefined && start.admittedAt !== null && isOfPeriod({ at: start.admittedAt }, beganAt);
-    });
-    return live.length > 0 ? new Set(live) : undefined;
   }
 
   /** Whether a start's label still needs to be written (marks `labelledAt` locally if `broam.db` already has it or a newer person relabel). */
@@ -1082,14 +1124,15 @@ export class Starts {
   }
 
   /** What a start that was ended is told: who has its launch, that its work is over, or that it has to be asked for again. */
-  #afterLaunch({ workspace, owner, isNamed, workflow, models, launchId }: StoredStart): StartAnswer | StartRefusal {
-    if (launchId === null) return UNKNOWN_START;
+  #afterLaunch(start: StoredStart): Answered | StartRefusal {
+    const { workspace, owner, isNamed, workflow, models, launchId } = start;
+    if (launchId === null) return start.wakeAttempt > 0 || start.status === "expired" ? this.#endedAnswer(start) : UNKNOWN_START;
     const checked = this.#checkLaunch(workspace, isNamed ? owner : null, workflow, models, launchId);
     if ("status" in checked) return checked.status === 409 ? checked : UNKNOWN_START;
     return checked.holder === null ? UNKNOWN_START : this.#admittedAnswer(checked.holder);
   }
 
-  #admitInTx(start: StoredStart, { chosen, reserved, releases }: Extract<Evaluated, { readonly admitted: true }>, now: Seconds): StoredStart {
+  #admitInTx(start: StoredStart, { chosen, ...aside }: Extract<Evaluated, { readonly admitted: true }>, now: Seconds, isWoken = false): StoredStart {
     const ids = start.delegated ? { threadId: null, commandId: null, messageId: null } : idsOfStart(start.id, start.requestedThread);
     const admitted: StoredStart = {
       ...start,
@@ -1097,8 +1140,10 @@ export class Starts {
       admittedAt: now,
       chosen,
       ...ids,
-      reserved,
-      releases,
+      isReserved: aside.isReserved,
+      expectedUsd: aside.expectedUsd,
+      release: aside.release,
+      ...(isWoken ? { wakeAttempt: start.wakeAttempt + 1, wokenAt: now, toldAt: null, nextTryAt: null } : { wokenAt: null, toldAt: null, nextTryAt: null }),
       withdrawnAt: null,
     };
     this.#parts.store.putStart(admitted);
@@ -1114,119 +1159,60 @@ export class Starts {
     const isHeld = this.#parts.isHeld(start.workspace) && isCurrent;
     const { corrections } = this.#parts;
     const overrideThread = start.delegated ? start.forThread : start.requestedThread;
-    const overrideScope = overrideThread === null
-      ? {}
-      : { thread: { workspace: start.workspace, thread: overrideThread }, ancestors: ancestorsFrom(start.workspace, overrideThread, this.#parts.place) };
-    const candidates = start.models.map((choice) => ({ ...choice, provider: this.#providerOf(start.workspace, choice.instance) }));
+    const launch = start.launchId === null || this.#holderOf(start.launchId, start.workspace) !== null ? null : (this.#parts.launch?.(start.launchId) ?? null);
+    /** The same for each of its models. Ready work is decided by what is released for it, also where budgets hold nothing. */
+    const asked = {
+      ...this.#parts.placeOf(start.workspace, factsOf(start)),
+      isHeld: isHeld || start.launchId !== null,
+      isStart: true,
+      ...(launch === null ? {} : { ready: launch.open }),
+      ...(overrideThread === null ? {} : { thread: { workspace: start.workspace, thread: overrideThread }, ancestors: ancestorsFrom(start.workspace, overrideThread, this.#parts.place) }),
+    };
+    const hasCatalog = this.#parts.server(start.workspace)?.hasCatalog === true;
+    const allowed = launch?.providers == null ? null : new Set(launch.providers);
 
-    const open: { readonly instance: string; readonly model: string; readonly provider: KnownProvider | null; readonly readyPools?: ReadonlyMap<PoolId, string> }[] = [];
-    const blockedReasons: Blocker[] = [];
+    const blockedReasons = new Map<string, Blocker>();
     /** When each model is free, or `null` for one that can be at any moment. */
     const reopenings: (Reopening | null)[] = [];
-    const seenReasons = new Set<string>();
-    const addReason = (reason: Blocker): void => {
-      const key = `${reason.kind}\n${reason.pool}\n${reason.text}`;
-      if (!seenReasons.has(key)) {
-        seenReasons.add(key);
-        blockedReasons.push(reason);
-      }
+    const block = (reasons: readonly Blocker[], reopens: Reopening | null): void => {
+      for (const reason of reasons) blockedReasons.set(`${reason.kind}\n${reason.pool}\n${reason.text}`, reason);
+      reopenings.push(reopens);
     };
-
-    if (start.launchId !== null) {
-      const launch = this.#holderOf(start.launchId, start.workspace) === null ? (this.#parts.launch?.(start.launchId) ?? null) : null;
-      const allowedProviders = launch?.providers == null ? null : new Set(launch.providers);
-      for (const candidate of candidates) {
-        if (allowedProviders !== null && (candidate.provider === null || !allowedProviders.has(candidate.provider))) continue;
-        const weekly = candidate.provider === null ? [] : drawnOn(standing, candidate.provider, candidate.model, corrections).filter((pool) => pool.kind === "weekly");
-        // A pool whose week has not begun has no release either, so nothing says that anything of it would be left over.
-        const hasOpenAllowance = launch !== null && isCurrent && weekly.length > 0 && weekly.every(({ id }) => launch.openPools.has(id));
-        if (!hasOpenAllowance) {
-          if (candidate.provider !== null) {
-            const ordinary = decide(
-              standing,
-              { owner: start.owner, "work-type": start.workType, provider: candidate.provider, model: candidate.model, isHeld: true, isStart: true, ...overrideScope },
-              corrections,
-            );
-            ordinary.reasons.forEach(addReason);
-          }
-          const pool = weekly[0];
-          addReason({ kind: "budget", text: "No ready release is open on this provider right now", pool: pool?.id ?? `${candidate.provider ?? "unknown"}/7d` });
+    // The caller's order is the order, whichever provider has more left.
+    for (const choice of start.models) {
+      const provider = this.#providerOf(start.workspace, choice.instance);
+      if (start.launchId === null && provider === null) {
+        if (!isHeld || hasCatalog) return { admitted: true, chosen: choice, ...NOT_RESERVED };
+        block([{ kind: "budget", text: "Waiting for this workspace's provider list", pool: "unknown/7d" }], null);
+        continue;
+      }
+      if (provider === null || (allowed !== null && !allowed.has(provider))) continue;
+      const decision = decide(standing, { ...asked, provider, model: choice.model }, corrections);
+      if (start.launchId !== null) {
+        const week = weekOf(standing, drawnOn(standing, provider, choice.model, corrections));
+        const isReleased = isCurrent && week?.resetsAt != null && (launch?.open ?? []).some(({ id, pool }) => (pool === null || pool === week.id) && standing.releases.some((one) => one.id === id && roomOf(standing, one) > NEARLY));
+        if (!isReleased) {
           // It waits for one whatever else is over, and nobody knows whether and when one opens.
-          reopenings.push(null);
+          block([...decision.reasons, { kind: "budget", text: "No ready release is open on this provider right now", pool: week?.id ?? `${provider}/7d` }], null);
           continue;
         }
-        const decision = decide(
-          standing,
-          { owner: start.owner, "work-type": start.workType, provider: candidate.provider!, model: candidate.model, isHeld: true, isStart: true, readyPools: launch.openPools, ...overrideScope },
-          corrections,
-        );
-        if (decision.reasons.length === 0) open.push({ ...candidate, readyPools: launch.openPools });
-        else {
-          decision.reasons.forEach(addReason);
-          reopenings.push(decision.reopens);
-        }
       }
-    } else {
-      const hasCatalog = this.#parts.server(start.workspace)?.hasCatalog === true;
-      for (const candidate of candidates) {
-        if (candidate.provider === null) {
-          if (!isHeld || hasCatalog) {
-            open.push(candidate);
-          } else {
-            addReason({ kind: "budget", text: "Waiting for this workspace's provider list", pool: "unknown/7d" });
-            reopenings.push(null);
-          }
-          continue;
-        }
-        const decision = decide(
-          standing,
-          { owner: start.owner, "work-type": start.workType, provider: candidate.provider, model: candidate.model, isHeld, isStart: true, ...overrideScope },
-          corrections,
-        );
-        if (decision.reasons.length === 0) open.push(candidate);
-        else {
-          decision.reasons.forEach(addReason);
-          reopenings.push(decision.reopens);
-        }
+      if (decision.reasons.length > 0) {
+        block(decision.reasons, decision.reopens);
+        continue;
       }
-    }
-
-    if (open.length > 0) {
-      const budget = budgetFor(standing.division, workFor(start));
-      const picked = furthestBehind(standing, budget, open, corrections)!;
-      const aside =
-        picked.provider === null
-          ? { reserved: {}, releases: {} }
-          : reserveFor(
-              standing,
-              {
-                owner: start.owner,
-                "work-type": start.workType,
-                provider: picked.provider,
-                model: picked.model,
-                isHeld,
-                ...(picked.readyPools === undefined ? {} : { readyPools: picked.readyPools }),
-                ...overrideScope,
-              },
-              corrections,
-            );
-      return { admitted: true, chosen: { instance: picked.instance, model: picked.model }, ...aside };
+      const aside = reserveFor(standing, { ...asked, isHeld, provider, model: choice.model }, corrections);
+      return { admitted: true, chosen: choice, ...(aside === null ? NOT_RESERVED : { isReserved: true, expectedUsd: aside.usd, release: aside.release }) };
     }
 
     // One of the models is enough, so it is the earliest, and no known one when a model has none.
-    const earliest = reopenings.length === 0
-      ? null
-      : reopenings.reduce((best, one) => {
-          if (one === null || best === null) return null;
-          const [a, b] = [Date.parse(one.at), Date.parse(best.at)];
-          if (a < b) return one;
-          if (a === b && !one.about && best.about) return one;
-          return best;
-        });
-    if (blockedReasons.length === 0) {
-      blockedReasons.push({ kind: "budget", text: "No listed model is open for this ready work right now", pool: `${candidates[0]?.provider ?? "unknown"}/7d` });
-    }
-    return { admitted: false, reasons: blockedReasons, reopens: earliest };
+    const earliest = reopenings.length === 0 ? null : reopenings.reduce((best, one) => {
+      if (one === null || best === null) return null;
+      const [a, b] = [Date.parse(one.at), Date.parse(best.at)];
+      return a < b || (a === b && !one.about && best.about) ? one : best;
+    });
+    if (blockedReasons.size === 0) block([{ kind: "budget", text: "No listed model is open for this ready work right now", pool: "unknown/7d" }], null);
+    return { admitted: false, reasons: [...blockedReasons.values()], reopens: earliest };
   }
 
   #wake(id: StartId): void {
@@ -1266,13 +1252,16 @@ export class Starts {
     return { ...base, dispatch: "caller", "thread-id": start.threadId!, "command-id": start.commandId!, "message-id": start.messageId! };
   }
 
-  #waitingAnswer(start: StoredStart, reasons: readonly Blocker[], reopens: Reopening | null): WaitingStart {
-    return { ...this.#answered(start), status: "waiting", reasons, reopens };
+  #waitingAnswer(start: StoredStart, reasons: readonly Blocker[], reopens: Reopening | null): WaitingStart | QueuedStart {
+    const base = { ...this.#answered(start), reasons, reopens };
+    return start.status === "queued" ? { ...base, status: "queued", "queued-at": new Date(start.createdAt * 1000).toISOString().replace(".000Z", "Z") } : { ...base, status: "waiting" };
+  }
+
+  #endedAnswer(start: StoredStart): EndedStart {
+    const isExpired = start.status === "expired";
+    return { ...this.#answered(start), status: isExpired ? "expired" : "cancelled", text: isExpired ? `Broam woke this thread ${start.unusedAttempts === 3 ? "three" : start.unusedAttempts} times for it and nothing began, so it wakes it no more` : "It was withdrawn, or its thread was archived or deleted" };
   }
 }
 
-/** What says the budget of a start. */
+/** What says the budget of a start, as 0.2 speaks of it. */
 const workFor = ({ owner, workType }: Pick<StoredStart, "owner" | "workType">): WorkFor => ({ owner, "work-type": workType });
-
-/** What the first turn of a start's thread is decided as before its label is written. An owner that nobody named is what holds for the thread. */
-const labelOf = ({ isNamed, owner, workType }: StoredStart): NonNullable<TurnStartContext["label"]> => ({ ...(isNamed ? { owner } : {}), workType });

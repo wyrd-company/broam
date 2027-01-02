@@ -52,6 +52,7 @@ export class Holding {
     writeFileSync(join(home, ".config/broam/hook.yml"), `broam-url: ${serving.broam.url}\ntoken: {value: ${serving.token}}\n`);
     // What T3 Code says of Antigravity comes after the first look.
     await until(async () => (await serving.broam.look(), (await serving.person("budgets", {})).division.pools.length === 3));
+    await serving.learn();
     await serving.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "workspace", workspace: serving.box.id }] } });
     // A turn that began before Broam followed it would go ahead.
     await until(() => serving.box.isFollowed);
@@ -105,6 +106,41 @@ export class Holding {
   /** Gives it something, so that nothing blocks a turn. */
   async open(): Promise<void> {
     await this.#share(10);
+  }
+  /** Has a provider say how much of its week is used. At 92% it is down to its reserve, which stops every budget on it and none elsewhere. */
+  async fill(provider: string, used: number): Promise<void> {
+    const { box, clock, xolotl: { reads } } = this.serving;
+    if (provider === "antigravity") {
+      const { windows } = box.limits!;
+      box.setLimits({ readAt: clock.now - 1, windows: windows.map((window) => ({ ...window, used })) });
+      await this.serving.broam.look();
+      return;
+    }
+    const [window] = reads.findLast((one) => one.provider === provider)!.windows;
+    reads.push({ at: clock.now, provider, windows: [{ ...window!, used }] });
+    await this.serving.broam.look();
+  }
+  #shortReadAt = 0;
+  /** Fills the limit of a provider that is shorter than a day, which stops every budget on it, or has it reset. Unlike an early reset of a week, that leaves nothing over to use. */
+  async fillShort(provider: "claude" | "codex" | "antigravity", isFull: boolean): Promise<void> {
+    const { box, clock, xolotl: { reads } } = this.serving;
+    const at = (this.#shortReadAt = Math.max(clock.now - 30, this.#shortReadAt + 1));
+    const [used, resetsAt, length] = [isFull ? 97 : 10, clock.now + 7200, 5 * 3600];
+    if (provider === "antigravity") {
+      const week = box.limits!.windows.find(({ id }) => id === "gemini-weekly")!;
+      box.setLimits({ readAt: at, windows: [{ id: "gemini-5h", minutes: length / 60, used, resetsAt }, week] });
+      // T3 Code tells it in its own time.
+      await until(async () => (await this.serving.broam.look(), (await this.serving.person("budgets", {})).division.pools.some(({ provider: of, short }) => of === provider && short.some((one) => one.used === used))));
+    } else {
+      const week = reads.findLast((one) => one.provider === provider)!.windows.find(({ name }) => name === "7d")!;
+      reads.push({ at, provider, windows: [{ name: "5h", used, resetsAt, length }, week] });
+    }
+    await this.serving.broam.look();
+  }
+  /** Gives the budget something, and has only some providers let ordinary work through. */
+  async openOn(...providers: readonly string[]): Promise<void> {
+    for (const provider of ["claude", "codex", "antigravity"]) await this.fill(provider, providers.includes(provider) ? 20 : 92);
+    await this.open();
   }
   /** Sets the budget's share on one weekly pool (or all pools when `pool` is `null`). */
   async shareOn(pool: string | null, share: number | null): Promise<void> {

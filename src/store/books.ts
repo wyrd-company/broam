@@ -1,5 +1,6 @@
-import type { BudgetId, FieldChanges, Rules, ThreadGrant, ThreadId, WorkspaceId, WorkType } from "../interface/http-api.generated.ts";
+import type { BudgetId, FieldChanges, KnownProvider, Rules, ThreadGrant, ThreadId, WorkspaceId, WorkType } from "../interface/http-api.generated.ts";
 import { DAY, type Limit, type Seconds } from "../pools/types.ts";
+import type { Reservation } from "../time-reservations/schedule.ts";
 import type { Database, Row } from "./database.ts";
 
 // What the store keeps for budgets, types of work, what threads count for and the report of 0.3. It reads and writes rows, and
@@ -120,6 +121,42 @@ export interface StoredUse {
   readonly override: number;
 }
 
+/** What one conversation used with one model in one interval, of an account that is measured. */
+export interface Spent {
+  readonly interval: Seconds;
+  readonly provider: KnownProvider;
+  readonly workspace: WorkspaceId | null;
+  readonly client: string | null;
+  readonly session: string | null;
+  readonly model: string | null;
+  /** In US dollars, without the tokens that have no price. */
+  readonly price: number;
+  readonly tokens: number;
+  readonly unpriced: number;
+}
+/** What paid for a part of that and is no budget's share and no loan. */
+export interface Payment extends Pick<Spent, "interval" | "provider" | "client" | "session" | "model"> {
+  /** The week that it was paid on, which is inside no other. */
+  readonly window: string;
+  readonly budget: BudgetId;
+  readonly kind: "override" | "need" | "windfall" | "release" | "returning";
+  /** The override, the question or the release, or which windfall: `expiring` or `refill`. */
+  readonly allowance: string | null;
+  readonly usd: number;
+}
+/** What was written down of an interval once it was counted. */
+export interface CountedInterval {
+  readonly start: Seconds;
+  readonly capacity: number | null;
+  readonly lent: Readonly<Record<BudgetId, number>>;
+}
+/** A cut of a share after which what was used before goes on counting by the larger one. */
+export interface Spared {
+  readonly budget: BudgetId;
+  readonly at: Seconds;
+  readonly share: number;
+}
+
 /** How a budget stood in some time. */
 export interface WeekOfBudget {
   readonly budget: BudgetId;
@@ -181,6 +218,29 @@ export class Books {
     return row === undefined ? null : { budget: row["budget_id"] as string, isDirect: row["is_direct"] === 1 };
   }
 
+  /** The paths of 0.2 that are budgets of their own, and all of them with where they lead. */
+  directAliases(): { readonly owner: string; readonly budget: BudgetId }[] {
+    return this.#db.all("SELECT legacy_owner AS owner, budget_id AS budget FROM budget_alias WHERE is_direct = 1") as unknown as { owner: string; budget: string }[];
+  }
+  paths(): ReadonlyMap<string, BudgetId> {
+    return new Map(this.#db.all("SELECT legacy_owner, budget_id FROM budget_alias").map(({ legacy_owner: owner, budget_id: id }) => [owner as string, id as string]));
+  }
+  /** The same with each that became a part of another leading to that one. */
+  livingPaths(): ReadonlyMap<string, BudgetId> {
+    const into = new Map(this.#db.all("SELECT id, merged_into FROM budget WHERE merged_into IS NOT NULL").map(({ id, merged_into: to }) => [id as string, to as string]));
+    return new Map([...this.paths()].map(([path, id]) => {
+      while (into.has(id)) id = into.get(id)!;
+      return [path, id];
+    }));
+  }
+  /** The path by which 0.2 knew a budget, or its ID when it had none. */
+  pathOf(id: BudgetId): string {
+    return (this.#db.get("SELECT legacy_owner AS path FROM budget_alias WHERE budget_id = ? AND is_direct = 1 ORDER BY rowid LIMIT 1", id)?.["path"] as string | undefined) ?? id;
+  }
+  setAlias(path: string, budget: BudgetId, isDirect: boolean): void {
+    this.#db.run("INSERT INTO budget_alias VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET budget_id = excluded.budget_id, is_direct = excluded.is_direct", path, budget, Number(isDirect));
+  }
+
   addBudget(budget: StoredBudget): void {
     const keys = Object.keys(COLUMNS) as (keyof StoredBudget)[];
     this.#db.run(`INSERT INTO budget (${keys.map((key) => COLUMNS[key]).join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`, ...keys.map((key) => written(budget[key])));
@@ -209,6 +269,10 @@ export class Books {
   /** Has what a budget used before a cut go on counting by the larger share. */
   spareCut({ id, budget, at, before, after }: { readonly id: string; readonly budget: BudgetId; readonly at: Seconds; readonly before: number; readonly after: number }): void {
     this.#db.run("INSERT INTO budget_grandfather VALUES (?, ?, ?, ?, ?)", id, budget, at, before, after);
+  }
+
+  spared(): Spared[] {
+    return this.#db.all("SELECT budget_id AS budget, cut_at AS at, new_share AS share FROM budget_grandfather ORDER BY cut_at") as unknown as Spared[];
   }
 
   /** Has everything that names one budget name another, with what the first used in intervals that are deleted. */
@@ -244,6 +308,56 @@ export class Books {
   /** Writes down what was changed, by whom and with what was there before. */
   addEvent({ id, at, actor, changeSet, summary, changes }: StoredEvent): void {
     this.#db.run("INSERT INTO audit_event VALUES (?, ?, ?, ?, ?, ?, ?)", id, at, JSON.stringify(actor), actor.kind, changeSet, summary, JSON.stringify(changes));
+  }
+
+  // What was used of combined capacity.
+
+  /** What the accounts that are measured were used for in intervals from one time until another. */
+  spent(from: Seconds, until: Seconds): Spent[] {
+    return this.#db.all(
+      `SELECT start AS interval, usage.provider, workspace, client, session, model, sum(price) AS price, sum(tokens) AS tokens, sum(unpriced_tokens) AS unpriced
+       FROM account JOIN usage ON usage.provider = account.provider AND usage.account IN (account.id, '') WHERE start >= ? AND start < ? GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 1`,
+      from, until,
+    ) as unknown as Spent[];
+  }
+  payments(from: Seconds): Payment[] {
+    return this.#db.all("SELECT interval, provider, window, client, session, model, budget_id AS budget, kind, allowance, usd FROM paid WHERE usd IS NOT NULL AND interval >= ?", from) as unknown as Payment[];
+  }
+  /** What each override and release has paid in all, by its kind and ID. */
+  paidBy(kind: "override" | "release"): ReadonlyMap<string, number> {
+    return new Map(this.#db.all("SELECT allowance, sum(usd) AS usd FROM paid WHERE kind = ? AND usd IS NOT NULL GROUP BY 1", kind).map(({ allowance, usd }) => [allowance as string, usd as number]));
+  }
+  /** The last interval of which an allowance paid something, also before combined capacity was counted. */
+  lastPaid(): Seconds | null {
+    return this.#db.get("SELECT max(interval) AS interval FROM paid")!["interval"] as number | null;
+  }
+  /** What each conversation used with each model since a time, in US dollars, and its last interval. */
+  worked(from: Seconds): (Pick<Spent, "workspace" | "session" | "model"> & { readonly usd: number; readonly latest: Seconds })[] {
+    return this.#db.all(
+      `SELECT workspace, session, model, sum(price + unpriced_tokens * coalesce(average, 0)) AS usd, max(start) AS latest
+       FROM usage LEFT JOIN (SELECT provider AS of, sum(price) / nullif(sum(tokens - unpriced_tokens), 0) AS average FROM usage GROUP BY provider) ON of = usage.provider
+       WHERE start >= ? AND session IS NOT NULL GROUP BY 1, 2, 3`, from) as unknown as (Pick<Spent, "workspace" | "session" | "model"> & { usd: number; latest: number })[];
+  }
+  countedIntervals(from: Seconds): CountedInterval[] {
+    return this.#db.all("SELECT start, capacity_usd AS capacity, lent_json FROM combined_interval WHERE start >= ? ORDER BY start", from).map(({ lent_json: lent, ...row }) => ({ ...(row as unknown as Omit<CountedInterval, "lent">), lent: JSON.parse(lent as string) as CountedInterval["lent"] }));
+  }
+  lastCounted(): Seconds | null {
+    return this.#db.get("SELECT max(start) AS start FROM combined_interval")!["start"] as number | null;
+  }
+  keepInterval({ start, capacity, lent }: CountedInterval): void {
+    this.#db.run("INSERT INTO combined_interval VALUES (?, ?, ?)", start, capacity, JSON.stringify(lent));
+  }
+  /** When each week of a limit ended that did so since a time and is settled, with when it was to end. */
+  endsOf({ provider, account, window }: Pick<Limit, "provider" | "account" | "window">, since: Seconds): { readonly end: Seconds; readonly resetsAt: Seconds }[] {
+    return this.#db.all("SELECT end, resets_at AS resetsAt FROM period WHERE provider = ? AND account = ? AND window = ? AND end >= ? ORDER BY end", provider, account, window, since) as unknown as { end: number; resetsAt: number }[];
+  }
+
+  reservations(): Reservation[] {
+    return this.#db.all("SELECT * FROM time_reservation ORDER BY created_at, rowid").map((row) => ({
+      id: row["id"] as string, budget: row["budget_id"] as string, name: row["name"] as string, providers: JSON.parse(row["providers_json"] as string) as Reservation["providers"], reservedPct: row["reserved_pct"] as number,
+      tz: row["tz"] as string, durationMin: row["duration_min"] as number, releaseIdleMin: row["release_idle_min"] as number | null, enabled: row["enabled"] === 1,
+      ...(row["kind"] === "once" ? { kind: "once", startAt: row["start_at"] as number } : { kind: "recurring", days: JSON.parse(row["days_json"] as string) as number[], startLocal: row["start_local"] as string }),
+    }));
   }
 
   // Types of work.
@@ -282,22 +396,37 @@ export class Books {
   /** What is known of a thread, whether or not T3 Code has shown it. Its own list comes before what was written down beside it. */
   factsOf(of: Of): ThreadFacts {
     const { scheduled, ...row } = this.#db.get(
-      `SELECT budget_id AS pin, declared_budget AS declared, parent, repo, scheduled,
+      `SELECT budget_id AS pin, declared_budget AS declared, parent, coalesce(thread_meta.repo, project.repo) AS repo, scheduled,
          iif(thread.id IS NULL, thread_meta.project, thread.project) AS project, iif(thread.id IS NULL, thread_meta.thread_group, thread.thread_group) AS "group"
        FROM (SELECT ?1 AS workspace, ?2 AS id) AS own
        LEFT JOIN thread ON thread.workspace = own.workspace AND thread.id = own.id
        LEFT JOIN thread_meta ON thread_meta.workspace = own.workspace AND thread_meta.thread = own.id
+       LEFT JOIN project ON project.workspace = own.workspace AND project.id = iif(thread.id IS NULL, thread_meta.project, thread.project)
        LEFT JOIN thread_attribution ON thread_attribution.workspace = own.workspace AND thread_attribution.thread = own.id`,
       of.workspace, of.thread,
     )!;
     return { ...(row as unknown as Omit<ThreadFacts, "isScheduled" | "workType" | "operator">), isScheduled: scheduled === 1, workType: this.said(of, "work-type"), operator: this.said(of, "operator") };
   }
+  /** The repository of a project, as T3 Code said last. */
+  repoOfProject(workspace: WorkspaceId, project: string): string | null {
+    return (this.#db.get("SELECT repo FROM project WHERE workspace = ? AND id = ?", workspace, project)?.["repo"] as string | null | undefined) ?? null;
+  }
   declare({ workspace, thread }: Of, budget: BudgetId | null, at: Seconds): void {
     this.#db.run("INSERT INTO thread_meta (workspace, thread, declared_budget, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET declared_budget = excluded.declared_budget, updated_at = excluded.updated_at", workspace, thread, budget, at);
   }
+  /** What was said last of whom each thread is for, or one thread, and whether a person said it. */
+  saidOwners(of?: Of): (Of & { readonly owner: string | null; readonly isPerson: boolean })[] {
+    return this.#db.all(
+      `SELECT workspace, thread, value AS owner, json_extract(by, '$.issuer') IS NOT NULL AS person FROM label_event AS own WHERE kind = 'said' AND part = 'owner' AND undone_at IS NULL ${of === undefined ? "" : "AND workspace = ?1 AND thread = ?2"}
+       AND NOT EXISTS (SELECT 1 FROM label_event AS later WHERE later.kind = 'said' AND later.part = 'owner' AND later.undone_at IS NULL AND later.workspace = own.workspace AND later.thread = own.thread AND later.number > own.number)`,
+      ...(of === undefined ? [] : [of.workspace, of.thread]),
+    ).map(({ person, ...row }) => ({ ...(row as unknown as Of & { owner: string | null }), isPerson: person === 1 }));
+  }
   hasPin = ({ workspace, thread }: Of): boolean => this.#has("thread_attribution WHERE workspace = ? AND thread = ?", workspace, thread);
+  /** The same without a change set, for what the routes of 0.2 say. */
+  setPin = (of: Of, budget: BudgetId | null, at: Seconds): void => this.pin(of, budget, null, at);
   /** Keeps the budget that an operator set for a thread, or with `null` takes it away. */
-  pin({ workspace, thread }: Of, budget: BudgetId | null, changeSet: string, at: Seconds): void {
+  pin({ workspace, thread }: Of, budget: BudgetId | null, changeSet: string | null, at: Seconds): void {
     if (budget === null) this.#db.run("DELETE FROM thread_attribution WHERE workspace = ? AND thread = ?", workspace, thread);
     else this.#db.run("INSERT INTO thread_attribution VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET budget_id = excluded.budget_id, set_at = excluded.set_at, change_set_id = excluded.change_set_id", workspace, thread, budget, at, changeSet);
   }

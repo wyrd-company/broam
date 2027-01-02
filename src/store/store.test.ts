@@ -385,23 +385,21 @@ suite("workspaces", () => {
     const store = new Store(null);
     const by = { issuer: "https://id.example.com", subject: "sub-1", name: "Ana Lee" };
     const first = store.addOverride({
-      changeId: "press-1", workspace: "env-1", thread: "t1", provider: "claude", model: "claude-opus-5-6", amount: 3, at: START + INTERVAL, by,
+      changeId: "press-1", workspace: "env-1", thread: "t1", provider: "claude", model: "claude-opus-5-6", amount: 3, at: START + INTERVAL, by, usd: 30, expiresAt: START + WEEK, confirmsReservations: true,
       pools: [{ provider: "claude", account: "claude-1", window: "7d", periodStart: START, until: START + WEEK }],
     });
     const second = store.addOverride({
-      changeId: "press-2", workspace: "env-1", thread: "t1", provider: "claude", model: "claude-opus-5-6", amount: "no-limit", at: START + WEEK + INTERVAL, by,
+      changeId: "press-2", workspace: "env-1", thread: "t1", provider: "claude", model: "claude-opus-5-6", amount: "no-limit", at: START + WEEK + INTERVAL, by, usd: null, expiresAt: START + 2 * WEEK, confirmsReservations: false,
       pools: [{ provider: "claude", account: "claude-1", window: "7d", periodStart: START + WEEK, until: START + 2 * WEEK }],
     });
     assert.equal(first.id, "override-1");
     assert.equal(second.id, "override-2");
     assert.equal(second.amount, "no-limit");
     assert.equal(store.overrides().length, 2);
-    store.keepCounted(CLAUDE, { interval: START + INTERVAL, start: START, from: START, used: 10, loans: 0, lent: new Map() }, [
-      { interval: START + INTERVAL, client: "agents/box", session: "s1", model: "claude-opus-5-6", budget: "shop", kind: "override", allowance: first.id, percent: 2.5 },
-    ]);
-    store.keepCounted(CLAUDE, { interval: START + WEEK + INTERVAL, start: START + WEEK, from: START + WEEK, used: 5, loans: 0, lent: new Map() }, [
-      { interval: START + WEEK + INTERVAL, client: "agents/box", session: "s1", model: "claude-opus-5-6", budget: "shop", kind: "override", allowance: second.id, percent: 1.5 },
-    ]);
+    assert.deepEqual([first, second].map(({ usd, expiresAt, confirmsReservations }) => [usd, expiresAt, confirmsReservations]), [[30, START + WEEK, true], [null, START + 2 * WEEK, false]]);
+    const paid = { client: "agents/box", session: "s1", model: "claude-opus-5-6", budget: "shop", budgetId: "bdg_shop", kind: "override" } as const;
+    store.addPaid(CLAUDE, [{ ...paid, interval: START + INTERVAL, allowance: first.id, percent: 2.5, usd: 25 }]);
+    store.addPaid(CLAUDE, [{ ...paid, interval: START + WEEK + INTERVAL, allowance: second.id, percent: 1.5, usd: 15 }]);
     const period = { start: START, end: START + WEEK, resetsAt: START + WEEK, from: START, to: START + WEEK, divided: 10, before: 0, outside: 0, workPerPercent: 1, charges: [] };
     store.settle(CLAUDE, { period, isConfirmed: true, next: null, learned: null }, null);
     assert.equal(store.override(first.id)!.pools[0]!.settledUsed, 2.5);
@@ -552,7 +550,7 @@ suite("workspaces", () => {
     assert.ok(replacement !== null && replacement.number > third.number);
     // Moves share the monotonic state('order') counter with overrides and removals.
     const ov = store.addOverride({
-      changeId: "ov-1", workspace: "env-1", thread: "t1", provider: "claude", model: "claude-opus-5-6", amount: 2, at: START + 112, by,
+      changeId: "ov-1", workspace: "env-1", thread: "t1", provider: "claude", model: "claude-opus-5-6", amount: 2, at: START + 112, by, usd: null, expiresAt: START + WEEK, confirmsReservations: false,
       pools: [{ provider: "claude", account: "claude-1", window: "7d", periodStart: START, until: START + WEEK }],
     });
     assert.ok(ov.number > replacement.number, "override and move share the monotonic state('order') counter");
@@ -833,16 +831,13 @@ suite("what is kept of what is deleted", () => {
 
   test("what allowances paid stays once a week is settled, and the next week does not count it again", () =>
     withBudget((store, sql) => {
-      const counted = (at: Seconds) => ({ interval: at, start: START, from: START, used: 1, loans: 0, lent: new Map() });
-      const paid = (at: Seconds) => ({ interval: at, client: "agents/box", session: "a", model: null, budget: "checkout", kind: "override", allowance: "override-1", percent: 2 }) as const;
-      for (const at of [START, START + INTERVAL]) store.keepCounted(CLAUDE, counted(at), [paid(at)]);
+      const paid = (at: Seconds) => ({ interval: at, client: "agents/box", session: "a", model: null, budget: "checkout", budgetId: "bdg_checkout", kind: "override", allowance: "override-1", percent: 2, usd: 20 }) as const;
+      for (const at of [START, START + INTERVAL]) store.addPaid(CLAUDE, [paid(at)]);
       const end = START + INTERVAL;
       store.recordReadings([reading(START, 1)], true, START);
       store.settle(CLAUDE, { isConfirmed: true, next: null, learned: null, period: { start: START, end, resetsAt: end, from: START, to: end, divided: 1, before: 0, outside: 0, charges: [], workPerPercent: 1 } }, null);
-      assert.deepEqual([store.paidBack(CLAUDE).map((one) => one.interval), store.counted(CLAUDE).map((one) => one.interval)], [[end], [end]]);
-      assert.deepEqual(sql("SELECT interval FROM paid ORDER BY 1"), [{ interval: START }, { interval: end }]);
-      store.uncountFrom(CLAUDE, START);
-      assert.deepEqual(sql("SELECT interval FROM paid"), [{ interval: START }], "what is settled is not counted anew");
+      assert.deepEqual(store.paidBack(CLAUDE).map((one) => one.interval), [end]);
+      assert.deepEqual(sql("SELECT interval, usd FROM paid ORDER BY 1"), [{ interval: START, usd: 20 }, { interval: end, usd: 20 }]);
       store.deleteBefore(end);
       assert.deepEqual(sql("SELECT interval FROM paid"), []);
     }));

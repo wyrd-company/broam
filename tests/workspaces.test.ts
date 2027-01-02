@@ -329,7 +329,10 @@ suite("holding a workspace to budgets, only measuring it, or removing it", { con
     await until(() => serving.box.connected === 0);
     await until(() => other.desk.runs("waits-for-turn").length === 2 && other.desk.story("waits-for-turn").at(-1) === "completed");
     assert.deepEqual(await broam.heldNames(), []);
-  }, ({ xolotl: { reads, log }, clock, box }: Serving): void => {
+  }, (one: Serving): void => {
+    const { xolotl: { reads, log }, clock, box } = one;
+    // The weeks of the others are next to nothing beside Claude's.
+    one.learnsAs = 0.1;
     const { now } = clock;
     const { resetsAt, ...window } = reads.shift()!.windows[0]!;
     const began = resetsAt! - WEEK;
@@ -418,7 +421,10 @@ suite("holding a workspace to budgets, only measuring it, or removing it", { con
     assert.equal((await billing()).state, "open");
     await until(() => other.desk.runs("waits-for-turn").length === 2 && other.desk.story("waits-for-turn").at(-1) === "completed");
     assert.deepEqual(await broam.heldNames(), []);
-  }, ({ xolotl: { reads, log }, clock, box }: Serving): void => {
+  }, (one: Serving): void => {
+    const { xolotl: { reads, log }, clock, box } = one;
+    // The weeks of the others are next to nothing beside Claude's.
+    one.learnsAs = 0.1;
     const { now } = clock;
     const { resetsAt, ...window } = reads.shift()!.windows[0]!;
     const began = resetsAt! - WEEK;
@@ -487,7 +493,7 @@ suite("holding a workspace to budgets, only measuring it, or removing it", { con
     // Put an idle Codex thread of the primary workspace on hold in Xolotl as well (under a closed cap or closed codex budget).
     desk.open("held-codex", "codex");
     await desk.over("held-codex", desk.send("held-codex"));
-    await serving.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: "codex/7d", share: 0 }] });
+    await broam.fill("codex", 92);
     await until(() => broam.isOnHold("held-codex", "codex"));
     const codexSession = sessionDigest("codex", desk.conversation("held-codex"));
 
@@ -498,7 +504,7 @@ suite("holding a workspace to budgets, only measuring it, or removing it", { con
     try {
       const budgets = new Budgets(store);
       const labels = new Labels(store, () => budgets.now().covers, () => serving.clock.now);
-      const changes = new Changes(store, { problem: () => null, follow: (change) => labels.follow(change, false), nextReset: () => null, lastWeekEnd: () => 0, isChangedSince: () => false }, () => serving.clock.now);
+      const changes = new Changes(store, { problem: () => null, follow: (change) => labels.follow(change, false), mirror: () => undefined, nextReset: () => null, lastWeekEnd: () => 0, isChangedSince: () => false }, () => serving.clock.now);
       const found = store.workspaces().find(({ id }) => id === workspace)!;
       changes.make(removeId, "workspace.remove", { issuer: "https://id.example.com", subject: "1", name: "Ana" }, () => {
         const settings = budgets.settingsFor(withoutWorkspace(budgets.now(), workspace));
@@ -523,7 +529,10 @@ suite("holding a workspace to budgets, only measuring it, or removing it", { con
     await serving.change("change.undo", { undo: removeId });
     assert.deepEqual((await serving.overview()).workspaces.map(({ id }) => id).sort(), [workspace, other.box.id].sort());
     await until(() => serving.box.connected === 1);
-  }, ({ xolotl: { reads, log }, clock, box }: Serving): void => {
+  }, (one: Serving): void => {
+    const { xolotl: { reads, log }, clock, box } = one;
+    // The weeks of the others are next to nothing beside Claude's.
+    one.learnsAs = 0.1;
     const { now } = clock;
     const { resetsAt, ...window } = reads.shift()!.windows[0]!;
     const began = resetsAt! - WEEK;
@@ -1049,7 +1058,7 @@ suite("workspace removal accounting, session expiry, and undo refusals", () => {
     assert.equal(restored?.pools[0]?.used, 2);
     const childAnswer = (await broam.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "child", thread: "child", "waits-for": 2000 })) as { action: string; note?: string };
     assert.equal(childAnswer.action, "begin");
-    assert.match(childAnswer.note ?? "", /About 3% of that is left/u);
+    assert.match(childAnswer.note ?? "", /About \$30 of that is left/u);
 
     // Remove again and rejoin (instead of undo): pre-removal override stays ended for good, while a new override works.
     await broam.change("workspace.remove", { workspace: broam.box.id });
@@ -1128,7 +1137,7 @@ suite("workspace removal accounting, session expiry, and undo refusals", () => {
     // Switching back to held sees the remaining 2% on the override.
     await broam.change("workspace.hold", { workspace: broam.box.id, held: true });
     const hookBack = (await broam.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "one", thread: "one", "waits-for": 2000 })) as { action: string; note?: string };
-    assert.match(hookBack.note ?? "", /About 2% of that is left/u);
+    assert.match(hookBack.note ?? "", /About \$20 of that is left/u);
   }));
 
   test("retrying an override press that was refused while a workspace was removed grants at the retry time, not the refused time", serving(async (broam) => {

@@ -3,11 +3,13 @@ import { afterEach, beforeEach, mock, suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { UNDIVIDED } from "../budgets/division.ts";
+import { standing } from "../../tests/standing.ts";
 import { until } from "../../tests/until.ts";
 import type { ActiveOverride } from "../allowances/overrides.ts";
 import type { Decision } from "../decisions/decisions.ts";
 import type { CodingAgent, TurnAnswer, TurnRequest } from "../interface/v0-2/http-api.generated.ts";
 import { WEEK } from "../pools/types.ts";
+import { NOT_RESERVED, NOT_WOKEN } from "../starts/types.ts";
 import { sessionDigest } from "../sources/sessions.ts";
 import type { HoldStatus } from "../sources/xolotl.ts";
 import type { StoredMove, StoredNeed } from "../store/store.ts";
@@ -20,8 +22,8 @@ import type { GoOn, Hold, RunRead, ThreadRead, ThreadSeen } from "./types.ts";
 import { CARRY_ON, OVERRIDE_CARRY_ON, RESUME } from "./words.ts";
 
 const AGENTS: Record<string, CodingAgent> = { claudeAgent: "claude-code", claude_work: "claude-code", codex: "codex", antigravity: "antigravity" };
-const BLOCKED: Decision = { reasons: [{ kind: "budget", text: "Checkout has used its 40% of Claude's week", pool: "claude/7d" }], reopens: { at: new Date(Date.now() + 3_600_000).toISOString(), about: false }, budget: "checkout", loans: {}, overrides: [] };
-const OPEN: Decision = { reasons: [], reopens: null, budget: "checkout", loans: {}, overrides: [] };
+const BLOCKED: Decision = { reasons: [{ kind: "budget", text: "Checkout has used its 40% of Claude's week", pool: "claude/7d" }], reopens: { at: new Date(Date.now() + 3_600_000).toISOString(), about: false }, budget: "checkout", aside: null, overrides: [] };
+const OPEN: Decision = { reasons: [], reopens: null, budget: "checkout", aside: null, overrides: [] };
 
 suite("a turn", () => {
   let store: TurnStore;
@@ -108,7 +110,7 @@ suite("a turn", () => {
       blockers: () => (workspace, thread, agent) => {
         if (room === null || agent === null) return isBlocked && agent !== null ? blocked : { ...OPEN, overrides };
         const others = turns.claims().filter((claim) => claim.endedAt !== null || claim.workspace !== workspace || claim.thread !== thread);
-        return others.reduce((left, { parts }) => left - parts["claude/7d"]!, room) > 0 ? { ...OPEN, loans: { "claude/7d": 0.75 }, overrides } : BLOCKED;
+        return others.reduce((left, { usd }) => left - usd!, room) > 0 ? { ...OPEN, aside: { slice: null, usd: 0.75, release: null }, overrides } : BLOCKED;
       },
       log: { good: () => undefined, bad: (_system, text) => void said.push(text), plain: () => undefined },
       now: () => Math.floor(Date.now() / 1000),
@@ -1180,12 +1182,10 @@ suite("a turn", () => {
   });
 
   test("tells the agent what active overrides allow and about how much is left on every hooked turn, and nothing once none is in force", async () => {
-    const claude7d = { provider: "claude" as const, account: "claude-1", window: "7d", length: WEEK };
-    const claudeOpus = { provider: "claude" as const, account: "claude-1", window: "7d-opus", length: WEEK };
     let nextNumber = 0;
     const grant = (id: string, amount: ActiveOverride["amount"], left = amount === "no-limit" ? Infinity : amount, changeId = `press-${id}`, thread = "one"): ActiveOverride => ({
       number: ++nextNumber, id, changeId, workspace: "box", thread, amount, at: 100,
-      pools: new Map([["claude/7d", { limit: claude7d, left, until: 100 + WEEK }]]),
+      granted: amount === "no-limit" ? Infinity : 10 * amount, left: 10 * left, until: 100 + WEEK,
     });
     isBlocked = false;
     overrides = [grant("override-1", 3)];
@@ -1193,28 +1193,25 @@ suite("a turn", () => {
     // T3 Code reports the run before the hook arrives: #takeRunning admits it, and the hook still gets the note.
     turns.heard("box", [seen("one")]);
     assert.equal(decision("1"), "admitted");
-    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use 3% of Claude's week in all, beyond its budget. About 3% of that is left. Stop at a good point if it is not enough." });
+    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use $30 in all, beyond its budget, until 1970-01-08 00:01 UTC. About $30 of that is left. Stop at a good point if it is not enough." });
 
     // Second turn reflects what is left now; a top-up (including from a parent thread) adds to the total and remaining.
     overrides = [grant("override-1", 3, 1.5)];
     has("one", run("2"), over("1"));
-    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use 3% of Claude's week in all, beyond its budget. About 1.5% of that is left. Stop at a good point if it is not enough." });
+    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use $30 in all, beyond its budget, until 1970-01-08 00:01 UTC. About $15 of that is left. Stop at a good point if it is not enough." });
     overrides = [grant("override-1", 3, 1.5), grant("override-2", 5, 5, "press-2", "parent")];
     has("one", run("3"), over("2"));
-    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use 8% of Claude's week in all, beyond its budget. About 6.5% of that is left. Stop at a good point if it is not enough." });
+    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use $80 in all, beyond its budget, until 1970-01-08 00:01 UTC. About $65 of that is left. Stop at a good point if it is not enough." });
 
-    // Differing per-pool totals and remaining amounts name each pool separately.
-    overrides = [
-      { number: 1, id: "ov-a", changeId: "p-a", workspace: "box", thread: "one", amount: 2, at: 100, pools: new Map([["claude/7d", { limit: claude7d, left: 1.5, until: 100 + WEEK }]]) },
-      { number: 2, id: "ov-b", changeId: "p-b", workspace: "box", thread: "one", amount: 3, at: 101, pools: new Map([["claude/7d", { limit: claude7d, left: 2.5, until: 100 + WEEK }], ["claude/7d-opus", { limit: claudeOpus, left: 2.5, until: 100 + WEEK }]]) },
-    ];
+    // While nobody knows what capacity there is, an amount comes to no number of dollars.
+    overrides = [{ ...grant("override-1", 3), granted: Infinity, left: Infinity }];
     has("one", run("4"), over("3"));
-    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use 5% of Claude's week and 3% of Claude Opus's week in all, beyond its budget. About 4% of Claude's week and 2.5% of Claude Opus's week is left. Stop at a good point if it is not enough." });
+    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread go on beyond its budget until 1970-01-08 00:01 UTC. Stop at a good point if it is not enough." });
 
     // No limit states no remaining amount or stop warning; once no override is in force there is no note.
     overrides = [grant("override-nl", "no-limit")];
     has("one", run("5"), over("4"));
-    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use Claude's week without a limit until the reset." });
+    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread go on without a limit until 1970-01-08 00:01 UTC." });
     overrides = [];
     has("one", run("6"), over("5"));
     assert.deepEqual(await ask(), { action: "begin" });
@@ -1223,7 +1220,7 @@ suite("a turn", () => {
   test("continues a held thread with an amount-free press-and-run message, gets new IDs on later holds or grants, and #isOwn matches by the same rule", async () => {
     const grant = (id: string, amount: number, changeId: string, at: number, number = at): ActiveOverride => ({
       number, id, changeId, workspace: "box", thread: "one", amount, at,
-      pools: new Map([["claude/7d", { limit: { provider: "claude", account: "claude-1", window: "7d", length: WEEK }, left: amount, until: 100 + WEEK }]]),
+      granted: 10 * amount, left: 10 * amount, until: 100 + WEEK,
     });
     has("one", run("1", { canResume: true }));
     await ask();
@@ -1245,7 +1242,7 @@ suite("a turn", () => {
     // A 5% top-up arrives in the same second before Broam's queued message begins (listed first so only `number`, not `at` or order, picks it).
     overrides = [grant("override-10", 5, "press-10", 100, 10), grant("override-9", 3, "press-9", 100, 9)];
     has("one", run("2", { message: "broam:override:press-9:1:message" }), over("1", { limit: LIMIT }));
-    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use 8% of Claude's week in all, beyond its budget. About 8% of that is left. Stop at a good point if it is not enough." });
+    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use $80 in all, beyond its budget, until 1970-01-08 00:01 UTC. About $80 of that is left. Stop at a good point if it is not enough." });
     assert.equal(decision("2"), "admitted");
 
     // If someone took press-9's message out of the queue and granted press-10 for the same held run, press-10 gets fresh IDs.
@@ -1274,7 +1271,7 @@ suite("a turn", () => {
     turns = make();
     isBlocked = true;
     has("one", run("4", { message: "broam:override:press-9:3:message" }), over("3", { limit: LIMIT }));
-    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use 3% of Claude's week in all, beyond its budget. About 3% of that is left. Stop at a good point if it is not enough." });
+    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use $30 in all, beyond its budget, until 1970-01-08 00:01 UTC. About $30 of that is left. Stop at a good point if it is not enough." });
     assert.equal(decision("4"), "admitted");
     has("one", run("5", { message: "broam:override:press-9:1:message" }), over("3", { limit: LIMIT }));
     assert.deepEqual(await ask(), { action: "begin" });
@@ -1301,9 +1298,9 @@ suite("a turn", () => {
   test("every way out of #decide includes the override note when a turn is admitted, except a paused wake", async () => {
     const ov: ActiveOverride = {
       number: 1, id: "ov-all", changeId: "press-all", workspace: "box", thread: "one", amount: 3, at: 100,
-      pools: new Map([["claude/7d", { limit: { provider: "claude", account: "claude-1", window: "7d", length: WEEK }, left: 3, until: 100 + WEEK }]]),
+      granted: 30, left: 30, until: 100 + WEEK,
     };
-    const note = "A person lets this thread use 3% of Claude's week in all, beyond its budget. About 3% of that is left. Stop at a good point if it is not enough.";
+    const note = "A person lets this thread use $30 in all, beyond its budget, until 1970-01-08 00:01 UTC. About $30 of that is left. Stop at a good point if it is not enough.";
     overrides = [ov];
     blocked = { ...BLOCKED, overrides: [ov] };
 
@@ -1429,40 +1426,6 @@ suite("a turn", () => {
     assert.ok(said.some((text) => text === "A turn went ahead: T3 Code did not say which run it was (no answer)"), said.join("\n"));
   });
 
-  test("never waits for move-history writes on the hook path, even when markMoveRan stalls or rejects", async () => {
-    const move: StoredMove = {
-      number: 7, workspace: "box", thread: "one", kind: "auto", changeId: null, heldRun: "r1",
-      from: { provider: "claude", account: "c1", window: "7d", periodStart: 0, until: 1000 },
-      to: { provider: "antigravity", account: "a1", window: "gemini-weekly", instance: "antigravity", model: "gemini-3.8-flash" },
-      at: 100, text: "Storefront closed on Claude", by: null, ranAt: null, endedAt: null,
-    };
-    const pendingMark = Promise.withResolvers<boolean>();
-    const marked: [number, number][] = [];
-    await turns.stop();
-    turns = make({
-      known: {
-        thread: () => undefined,
-        threadOf: () => null,
-        workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
-        activeMove: (ws, th, heldRun) => (ws === "box" && th === "one" && heldRun === "r1" ? move : null),
-      },
-      markMoveRan: (number, ranAt) => {
-        marked.push([number, ranAt]);
-        return pendingMark.promise;
-      },
-    });
-
-    isBlocked = true;
-    const movedRun = run("r2", { instance: "antigravity", model: "gemini-3.8-flash", conversation: "ca", message: idsOfAutoMove("r1", "resume").message });
-    has("one", movedRun, over("r1", { limit: LIMIT }));
-    const refused = await turns.begin("box", { "coding-agent": "antigravity", conversation: "ca", thread: "one", "waits-for": 700 });
-    assert.equal(refused.action, "refuse", "closed target refuses immediately without waiting for markMoveRan");
-    assert.equal(marked.length, 1, "markMoveRan was queued asynchronously off the hook path");
-    assert.equal(marked[0]![0], 7);
-    pendingMark.reject(new Error("store worker failed"));
-    await until(() => said.some((text) => text.includes("An automatic move is not recorded")));
-  });
-
   test("looks up moves strictly from live waits: completed person moves need no settling or scanning on reconnect/archive", async () => {
     const personMove: StoredMove = {
       number: 9, workspace: "box", thread: "done", kind: "person", changeId: "p1", heldRun: "r1",
@@ -1494,55 +1457,6 @@ suite("a turn", () => {
     await sleep(50);
     assert.deepEqual(activeLookups, [], "no move lookup occurs for a thread without a wait");
     assert.deepEqual(retired, [], "archiving or reconnecting does not touch completed person moves with no wait");
-
-    // Automatic move on a live wait is confirmed once from #follow when a later run appears without a hook call.
-    const autoMove: StoredMove = { ...personMove, number: 10, thread: "auto", kind: "auto", changeId: null, by: null };
-    const markedAuto: number[] = [];
-    await turns.stop();
-    turns = make({
-      known: {
-        thread: () => undefined,
-        threadOf: () => null,
-        workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
-        activeMove: (ws, th, heldRun) => (ws === "box" && th === "auto" && heldRun === "r1" ? autoMove : null),
-      },
-      markMoveRan: async (number) => (markedAuto.push(number), true),
-    });
-    const r1 = over("r1", { began: Date.now() - 2000, limit: LIMIT });
-    store.keepWait({ workspace: "box", thread: "auto", run: "r1", began: r1.began, state: "waiting", since: 0, pool: "claude/7d", reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" });
-    const r2 = over("r2", { began: Date.now(), instance: "codex", model: "gpt-6.2-sol", message: idsOfAutoMove("r1", "resume").message });
-    has("auto", null, r2);
-    threads.set("auto", { ...threads.get("auto")!, runs: [r1, r2] });
-    turns.heard("box", [seen("auto")]);
-    await until(() => markedAuto.length === 1);
-    assert.deepEqual(markedAuto, [10], "auto-move run is confirmed once from live wait on follow");
-    assert.equal(store.wait("box", "auto"), null, "wait clears after later run finishes");
-
-    // Reused-thread start running after a pending auto move retires the move instead of calling #recordAutoMoveRan.
-    const autoMove2: StoredMove = { ...autoMove, number: 12, thread: "reused" };
-    const retiredReused: string[] = [];
-    const markedReused: number[] = [];
-    await turns.stop();
-    turns = make({
-      known: {
-        thread: () => undefined,
-        threadOf: () => null,
-        workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
-        activeMove: (ws, th, heldRun) => (ws === "box" && th === "reused" && heldRun === "r1" ? autoMove2 : null),
-        movesOf: (ws, th) => (ws === "box" && th === "reused" ? [autoMove2] : []),
-      },
-      startContext: (ws, th, run) => (ws === "box" && th === "reused" && run === "r-start" ? {} : null),
-      endMovesOf: async (_ws, th) => (retiredReused.push(th), 1),
-      markMoveRan: async (number) => (markedReused.push(number), true),
-    });
-    store.keepWait({ workspace: "box", thread: "reused", run: "r1", began: r1.began, state: "sent", since: 0, pool: "claude/7d", reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" });
-    const rStart = over("r-start", { began: Date.now(), instance: "codex", model: "gpt-6.2-sol", message: "broam-reuse-message" });
-    has("reused", null, rStart);
-    threads.set("reused", { ...threads.get("reused")!, runs: [r1, rStart] });
-    turns.heard("box", [seen("reused")]);
-    await until(() => retiredReused.length === 1);
-    assert.deepEqual(retiredReused, ["reused"], "reused-thread start retires pending auto move on #follow");
-    assert.deepEqual(markedReused, [], "reused-thread start does not mark auto move as run");
   });
 
   test("need.ask hook path never waits for store worker writes, admits only the exact message ID, and end() acts once per asked run", async () => {
@@ -1661,12 +1575,8 @@ suite("a turn", () => {
     assert.deepEqual(planGoOn({ targetRun: "r1", canResume: true, askedNumber: 5, overridePressId: "p1" }).map((c) => [c.kind, c.text, c.continues, c.ids.message]), [
       ["message", OVERRIDE_AFTER_ASK_CARRY_ON, null, idsOfAsked(5).message],
     ]);
-    assert.deepEqual(planGoOn({ targetRun: "r-ask", canResume: true, askedNumber: 5, overridePressId: null, move: { kind: "person", changeId: "m1" } }).map((c) => [c.kind, c.text, c.continues, c.ids.message]), [
+    assert.deepEqual(planGoOn({ targetRun: "r-ask", canResume: true, askedNumber: 5, overridePressId: null, move: { changeId: "m1" } }).map((c) => [c.kind, c.text, c.continues, c.ids.message]), [
       ["message", AFTER_ASK_CARRY_ON, null, idsOfAsked(5).message],
-    ]);
-    assert.deepEqual(planGoOn({ targetRun: "r1", canResume: true, askedNumber: null, overridePressId: null, move: { kind: "auto" } }).map((c) => [c.kind, c.text, c.continues, c.ids.message]), [
-      ["resume", RESUME, "r1", idsOfAutoMove("r1", "resume").message],
-      ["message", CARRY_ON, null, idsOfAutoMove("r1", "message").message],
     ]);
 
     // continuationOf recognizes Broam's own continuation IDs and rejects moves, need asks, and person messages.
@@ -1828,44 +1738,8 @@ suite("a turn", () => {
     assert.equal(sent.find((s) => s.thread === "rep-t")?.command, "broam:asked:31");
   });
 
-  test("queued, unknown-status, and cancelled-before-start runs never trigger #goOnAfterAsk or confirm an auto-move as ran", async () => {
-    // 1. Turns.#follow: a later run cancelled before starting (hasBegun: false, isOver: true, isStopped: true) must NOT mark an auto-move as ran.
-    const autoMove: StoredMove = {
-      number: 21, workspace: "box", thread: "auto-canc", kind: "auto", changeId: null, heldRun: "r1",
-      from: { provider: "claude", account: "c1", window: "7d", periodStart: 0, until: 1000 },
-      to: { provider: "codex", account: "x1", window: "7d", instance: "codex", model: "gpt-6.2-sol" },
-      at: 100, text: "Auto move", by: null, ranAt: null, endedAt: null,
-    };
-    const markedAuto: number[] = [];
-    await turns.stop();
-    turns = make({
-      known: {
-        thread: () => undefined,
-        threadOf: () => null,
-        workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
-        activeMove: (ws, th, heldRun) => (ws === "box" && th === "auto-canc" && heldRun === "r1" ? autoMove : null),
-      },
-      markMoveRan: async (number) => (markedAuto.push(number), true),
-    });
-    const r1 = over("r1", { began: Date.now() - 2000, limit: LIMIT });
-    store.keepWait({ workspace: "box", thread: "auto-canc", run: "r1", began: r1.began, state: "waiting", since: 0, pool: "claude/7d", reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" });
-    const rCanc = over("r-canc", { hasBegun: false, isStopped: true, began: Date.now(), instance: "codex", model: "gpt-6.2-sol", message: "cancelled-msg" });
-    has("auto-canc", null, rCanc);
-    threads.set("auto-canc", { ...threads.get("auto-canc")!, runs: [r1, rCanc] });
-    turns.heard("box", [seen("auto-canc")]);
-    await sleep(30);
-    assert.deepEqual(markedAuto, [], "cancelled-before-start run must not confirm an auto-move as ran");
-    assert.notEqual(store.wait("box", "auto-canc"), null, "cancelled-before-start run must not clear pending auto-move wait");
-
-    // Once a real begun run appears, the auto-move IS confirmed.
-    const rBegun = run("r-begun", { hasBegun: true, began: Date.now() + 10, instance: "codex", model: "gpt-6.2-sol", message: idsOfAutoMove("r1", "resume").message });
-    has("auto-canc", rBegun, rCanc);
-    threads.set("auto-canc", { ...threads.get("auto-canc")!, runs: [r1, rCanc, rBegun] });
-    turns.heard("box", [seen("auto-canc")]);
-    await until(() => markedAuto.length === 1);
-    assert.deepEqual(markedAuto, [21], "begun run confirms the auto-move");
-
-    // 2. Question row `asked` -> `owed` and carry-on dispatch: must not transition or send carry-on while the ask run is queued or in an unknown non-final state (isOver: false); transitions and sends `broam:asked:1` once final.
+  test("a question whose run is queued or of an unknown status never goes on, and goes on once it is over", async () => {
+    // Question row `asked` -> `owed` and carry-on dispatch: must not transition or send carry-on while the ask run is queued or in an unknown non-final state (isOver: false); transitions and sends `broam:asked:1` once final.
     isBlocked = false;
     const tryAfterAsk = async (threadId: string, askRun: RunRead, expectSent: boolean): Promise<void> => {
       store.saveQuestion({
@@ -1903,7 +1777,7 @@ suite("a turn", () => {
     await tryAfterAsk("ask-done", over("r-ask-d", { hasBegun: true, began: Date.now() - 1000 }), true);
   });
 
-  test("unseen counts owed questions without a wait row, startModelsForRun crosses need asks and cancelled runs, and carry-on on a start thread gets no reservation", async () => {
+  test("unseen counts owed questions without a wait row, and a carry-on on a start thread gets no reservation", async () => {
     const store = new TurnStore(null);
     // 1. unseen(waits, questions) includes owed questions that have no wait row (e.g. on first pass after restart).
     store.saveQuestion({
@@ -1924,24 +1798,7 @@ suite("a turn", () => {
       { workspace: "box", thread: "owed-only", provider: "claude", model: "claude-opus-5-6", goesOn: false },
     ]);
 
-    // 2. startModelsForRun follows broam:need:<press>:<heldRun> and broam:asked:<n> back to the originating start even across a cancelled queued run.
-    const { startModelsForRun } = await import("./going-on.ts");
-    const models = [
-      { instance: "claudeAgent", model: "claude-opus-5-6" },
-      { instance: "codex", model: "gpt-6.2-sol" },
-    ];
-    const startRun = over("r-start", { message: "broam-abc-message", began: 1000, limit: LIMIT });
-    const cancelledQueued = over("r-canc", { hasBegun: false, isStopped: true, message: "user-cancelled", began: 2000 });
-    const askRun = over("r-ask", { message: "broam:need:p1:r-start:message", began: 3000 });
-    const carryRun = over("r-carry", { message: "broam:asked:1:message", began: 4000, limit: LIMIT });
-    const starts = [{ models, messageId: "broam-abc-message", runId: "r-start", at: 1 }];
-    assert.deepEqual(startModelsForRun([startRun, cancelledQueued, askRun], "r-ask", starts), models);
-    assert.deepEqual(startModelsForRun([startRun, cancelledQueued, askRun, carryRun], "r-carry", starts, (n) => (n === 1 ? "r-start" : null)), models);
-    assert.equal(startModelsForRun([startRun, cancelledQueued, askRun, carryRun], "r-carry", starts), null, "carry-on without matching question heldRun never falls back to adjacent run");
-
-    // 3. An owed question on a multi-provider start-begun thread auto-moves through holdOf + planGoOn using broam:asked:<n>, and its carry-on gets no start reservation.
-    const { AFTER_ASK_CARRY_ON } = await import("./need.ts");
-    const { idsOfAsked } = await import("./question.ts");
+    // 2. What Broam sends after a question is no start's own run, so it takes no start's reservation.
     const { Starts, startIdOf } = await import("../starts/starts.ts");
     const startModels = [
       { instance: "claudeAgent", model: "claude-opus-5-6" },
@@ -1970,7 +1827,7 @@ suite("a turn", () => {
       threadId: null,
       commandId: null,
       messageId: null,
-      reserved: { "claude/7d": 1.0 }, releases: {},
+      ...NOT_RESERVED, ...NOT_WOKEN, isReserved: true, expectedUsd: 1.0,
       runId: null,
       runBeganAt: null,
       runEndedAt: null,
@@ -1981,10 +1838,11 @@ suite("a turn", () => {
       store,
       known: { workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }], workflows: () => [], saidOf: () => undefined, latestSaidAt: () => null },
       server: () => undefined,
-      standing: () => ({ at: 100, through: 100, isLimited: true, unread: [], division: UNDIVIDED, pools: new Map(), claims: [], borrowers: new Map(), overrides: [], releases: [], released: new Map() }),
+      standing: () => standing(UNDIVIDED, []),
       through: () => 100,
       corrections: [],
       place: () => undefined,
+      placeOf: () => undefined as never,
       labelOf: () => ({ owner: { value: null, from: null }, "work-type": { value: null, from: null }, operator: { value: null, from: null } }),
       isHeld: () => true,
       isRunning: () => false,
@@ -2005,95 +1863,6 @@ suite("a turn", () => {
       "question turn must never claim a start reservation",
     );
     assert.equal(store.start(delId)?.runId, null, "unbegun delegated start remains untouched by broam: messages");
-
-    // Auto-move of an owed question on a start-begun thread sends broam:asked:<n> with AFTER_ASK_CARRY_ON and target model.
-    const sentMoves: GoOn[] = [];
-    const recordedMoves: import("../store/store.ts").StoredMove[] = [];
-    const threads = new Map<string, ThreadRead>();
-    const currentSeen = new Map<string, ThreadSeen>();
-    const tId = "owed-auto-move";
-    const r0 = over("r0", { message: "broam-start0-message", askedAt: 1000, began: 1000, limit: LIMIT });
-    const rAsk = over("r-ask-0", { message: "broam:need:p1:r0:message", askedAt: 2000, began: 2000 });
-    store.saveStart({ workspace: "box", thread: tId, models: startModels, messageIds: ["broam-start0-message"], at: 1 });
-    store.keepWait({ workspace: "box", thread: tId, run: "r-ask-0", began: 2000, state: "waiting", since: 1, pool: "claude/7d", reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" });
-    store.saveQuestion({ workspace: "box", thread: tId, number: 9, heldRun: "r0", message: "broam:need:p1:r0:message", run: "r-ask-0", began: 2000, agent: "claude-code", session: "s-auto", model: "claude-opus-5-6", boundFrom: 2000, state: "owed" });
-    threads.set(tId, {
-      thread: { workspace: "box", id: tId, project: "shop", title: tId, parent: null, group: null, latestRun: "r-ask-0", latestRunAt: 2 },
-      model: startModels[0]!,
-      present: null,
-      last: rAsk,
-      run: (id) => [r0, rAsk].find((one) => one.id === id) ?? null,
-      runs: [r0, rAsk],
-      limited: [r0],
-      isQueueHeld: false,
-      conversations: [{ id: "conv-auto", isOwn: true }],
-      isGone: false,
-    });
-    currentSeen.set(tId, {
-      workspace: "box", id: tId, project: "shop", title: tId, parent: null, group: null,
-      model: startModels[0]!, active: null, latest: rAsk, isQueueWaiting: false, isGone: false,
-    });
-    const codexPool = { id: "codex/7d", limit: { provider: "codex", account: "codex-1", window: "7d", length: 604_800 }, kind: "weekly", used: 10, beganAt: 1, resetsAt: 604_801, expectedReset: null, planUntil: 604_801, reserve: 10, reserveLeft: 10, narrowed: new Set<string>(), slices: new Map(), types: new Map(), forecast: null, lending: null, expected: new Map(), charged: new Map(), shown: { outside: 0, before: 0, notDivided: 0 }, promotion: null, isNew: false } as const;
-    const turns = new Turns({
-      store,
-      known: {
-        thread: () => undefined,
-        threadOf: () => null,
-        workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
-        activeMove: (ws, th, heldRun) => recordedMoves.find((m) => m.workspace === ws && m.thread === th && m.heldRun === heldRun && m.endedAt === null) ?? null,
-      },
-      meet: () => undefined,
-      xolotl: { hold: async (list) => new Map(list.map(({ id }) => [id, "held" as const])) },
-      server: () => ({
-        isConnected: true,
-        hasCatalog: true,
-        instances: [
-          { instance: "claudeAgent", name: "Claude", provider: "claude", isAvailable: true, models: [{ slug: "claude-opus-5-6", name: "Opus", isDefault: true, isLegacy: false }], defaultModel: { slug: "claude-opus-5-6", name: "Opus", isDefault: true, isLegacy: false } },
-          { instance: "codex", name: "Codex", provider: "codex", isAvailable: true, models: [{ slug: "gpt-6.2-sol", name: "Sol", isDefault: true, isLegacy: false }], defaultModel: { slug: "gpt-6.2-sol", name: "Sol", isDefault: true, isLegacy: false } },
-        ],
-        agentOf: (inst) => (inst === "codex" ? "codex" : "claude-code"),
-        read: async (id) => threads.get(id) ?? null,
-        goOn: async (cmd) => (sentMoves.push(cmd), { refused: null }),
-        resumeQueue: async () => ({ refused: null }),
-      }),
-      isLimited: () => true,
-      isCurrent: () => true,
-      through: () => 100,
-      blockers: () => (_ws, _th, agent) => (agent === "codex" ? OPEN : BLOCKED),
-      room: () => (_ws, _th, provider) => (provider === "codex" ? { pool: codexPool, left: 20, decision: OPEN } : null),
-      autoTarget: () => (_ws, _th, _cur, cands) => {
-        const pick = cands.find((c) => c.provider === "codex");
-        return pick === undefined ? null : { ...pick, pool: codexPool, left: 20, decision: OPEN };
-      },
-      recordAutoMove: async (plan) => {
-        const row: import("../store/store.ts").StoredMove = {
-          number: recordedMoves.length + 1,
-          workspace: plan.workspace,
-          thread: plan.thread,
-          kind: "auto",
-          changeId: null,
-          heldRun: plan.heldRun,
-          from: { provider: "claude", account: "c1", window: "7d", periodStart: 1, until: 604_801 },
-          to: { provider: "codex", account: "codex-1", window: "7d", instance: plan.toInstance, model: plan.toModel },
-          at: plan.at,
-          text: "moved",
-          by: null,
-          ranAt: null,
-          endedAt: null,
-        };
-        recordedMoves.push(row);
-        return row;
-      },
-      log: { good: () => undefined, bad: () => undefined, plain: () => undefined },
-      now: () => 105,
-    });
-    turns.heard("box", [currentSeen.get(tId)!]);
-    await until(() => sentMoves.length === 1);
-    assert.equal(sentMoves[0]!.command, idsOfAsked(9).command);
-    assert.equal(sentMoves[0]!.message, idsOfAsked(9).message);
-    assert.equal(sentMoves[0]!.text, AFTER_ASK_CARRY_ON);
-    assert.deepEqual(sentMoves[0]!.model, { instance: "codex", model: "gpt-6.2-sol" });
-    await turns.stop();
   });
 
   test("whole snapshot (#takeRunning with isWhole) does not set BEGAN_UNSEEN or log on an open budget, but still logs when blocked", async () => {
@@ -2157,7 +1926,7 @@ suite("a turn", () => {
       models: [{ instance: "claudeAgent", model: "claude-opus-5-6" }], requestedThread: "t-delay", forThread: null,
       delegated: false, launchId: null, workflow: null, status: "admitted", createdAt: 590, lastAskedAt: 590, admittedAt: 590,
       chosen: { instance: "claudeAgent", model: "claude-opus-5-6" }, threadId: "t-delay", commandId: "cmd-r8-1", messageId: "msg-r8-1",
-      reserved: { "claude/7d": 0.5 }, releases: {}, runId: null, runBeganAt: null, runEndedAt: null, labelledAt: null, withdrawnAt: null,
+      ...NOT_RESERVED, ...NOT_WOKEN, isReserved: true, expectedUsd: 0.5, runId: null, runBeganAt: null, runEndedAt: null, labelledAt: null, withdrawnAt: null,
     });
     const rPrev = over("r-prev", { began: 580_000, endedAt: 599_000, message: "msg-prev" });
     has("t-delay", null, rPrev);
@@ -2193,7 +1962,7 @@ suite("a turn", () => {
       models: [{ instance: "claudeAgent", model: "claude-opus-5-6" }], requestedThread: "t-hook", forThread: null,
       delegated: false, launchId: null, workflow: null, status: "admitted", createdAt: 850, lastAskedAt: 850, admittedAt: 850,
       chosen: { instance: "claudeAgent", model: "claude-opus-5-6" }, threadId: "t-hook", commandId: "cmd-r8-2", messageId: "msg-r8-2",
-      reserved: { "claude/7d": 0.5 }, releases: {}, runId: "r-old-s2", runBeganAt: 860, runEndedAt: null, labelledAt: null, withdrawnAt: null,
+      ...NOT_RESERVED, ...NOT_WOKEN, isReserved: true, expectedUsd: 0.5, runId: "r-old-s2", runBeganAt: 860, runEndedAt: null, labelledAt: null, withdrawnAt: null,
     });
     store.recordRunBegan("box", "t-hook", "r-old-s2", 860, { provider: "claude", kind: "start", beganMs: 860_000 });
     const rOldS2Done = over("r-old-s2", { began: 860_000, endedAt: 901_000, message: "msg-r8-2" });
@@ -2230,7 +1999,7 @@ suite("a turn", () => {
       models: [{ instance: "claudeAgent", model: "claude-opus-5-6" }], requestedThread: "t-need", forThread: null,
       delegated: false, launchId: null, workflow: null, status: "admitted", createdAt: 1180, lastAskedAt: 1180, admittedAt: 1180,
       chosen: { instance: "claudeAgent", model: "claude-opus-5-6" }, threadId: "t-need", commandId: "cmd-r8-3", messageId: "msg-r8-3",
-      reserved: { "claude/7d": 0.5 }, releases: {}, runId: null, runBeganAt: null, runEndedAt: null, labelledAt: null, withdrawnAt: null,
+      ...NOT_RESERVED, ...NOT_WOKEN, isReserved: true, expectedUsd: 0.5, runId: null, runBeganAt: null, runEndedAt: null, labelledAt: null, withdrawnAt: null,
     });
     const rAskDone = over("r-ask-7", { began: 1185_000, endedAt: 1199_000, message: "broam:need:p-r8:r-held-n:message", reply: "2-3 requests: finish" });
     has("t-need", null, rAskDone);

@@ -4,6 +4,7 @@ import { generateDpopKey, memoryCredentialStore, T3AuthError, T3Client, T3Connec
 
 import type { CodingAgent, KnownProvider } from "../interface/v0-2/http-api.generated.ts";
 import type { Seconds } from "../pools/types.ts";
+import { repoOf } from "../labels/repo.ts";
 import type { LimitReading, Project, Store, Thread } from "../store/store.ts";
 import type { GoOn, LimitReached, Milliseconds, RunRead, ThreadRead, ThreadSeen } from "../turns/types.ts";
 import { retryLostRead } from "./reach.ts";
@@ -298,7 +299,7 @@ export class T3Code {
 
   async #followThreads(report: (followed: Followed) => void, stop: AbortSignal): Promise<void> {
     const both = (threads: Shell["threads"]): Pick<Followed, "threads" | "seen"> => ({ threads: threads.map((thread) => threadOf(this.workspace, thread)), seen: threads.map((thread) => seenOf(this.workspace, thread)) });
-    const project = ({ id, title }: Shell["projects"][number]): Project => ({ workspace: this.workspace, id, name: title });
+    const project = ({ id, title, workspaceRoot, repositoryIdentity }: Shell["projects"][number]): Project => ({ workspace: this.workspace, id, name: title, repo: repoOf({ name: title, folder: workspaceRoot, remote: repositoryIdentity?.canonicalKey ?? null }) });
     // The stream leaves out what was archived before it began, and that can have been used this week.
     const archived = await this.#client.shell.archivedSnapshot(stop);
     report({ projects: archived.projects.map(project), ...both(archived.threads) });
@@ -326,7 +327,7 @@ export class T3Code {
               afterSequence = value.snapshot.snapshotSequence;
               eventLogId = value.snapshot.eventLogId;
               report({ projects: value.snapshot.projects.map(project), ...both(value.snapshot.threads), isWhole: true, synced: true });
-            }
+            } else report({ projects: value.snapshot.projects.map(project) });
           } else if (value.kind === "synchronized") {
             eventLogId = value.eventLogId ?? eventLogId;
             if (value.throughSequence !== undefined) afterSequence = Math.max(afterSequence ?? 0, value.throughSequence);

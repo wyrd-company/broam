@@ -15,9 +15,9 @@ import { until } from "./until.ts";
 
 const AGENTS: readonly Agent[] = ["claude-code", "codex", "antigravity"];
 const INSTANCE = {
-  "claude-code": { instance: "claudeAgent", model: "claude-opus-5-6", provider: "claude" as const, xolotlProvider: "claude", week: "Claude's week", pool: "claude/7d" },
-  codex: { instance: "codex", model: "gpt-6.2-sol", provider: "codex" as const, xolotlProvider: "codex", week: "Codex's week", pool: "codex/7d" },
-  antigravity: { instance: "antigravity", model: "gemini-3.8-flash", provider: "antigravity" as const, xolotlProvider: "cloudcode-pa.googleapis.com", week: "the week for Antigravity's Gemini models", pool: "antigravity/gemini-weekly" },
+  "claude-code": { instance: "claudeAgent", model: "claude-opus-5-6", provider: "claude" as const, xolotlProvider: "claude", pool: "claude/7d" },
+  codex: { instance: "codex", model: "gpt-6.2-sol", provider: "codex" as const, xolotlProvider: "codex", pool: "codex/7d" },
+  antigravity: { instance: "antigravity", model: "gemini-3.8-flash", provider: "antigravity" as const, xolotlProvider: "cloudcode-pa.googleapis.com", pool: "antigravity/gemini-weekly" },
 } as const;
 
 /** Prepares Xolotl intervals before Broam starts so a conversation has known prior requests and a measured per-request price. */
@@ -80,7 +80,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
   for (const agent of AGENTS) {
     test(`held thread in ${agent} answers via real broam-hook begin + end, holds queued work, shows range + high first, and carries on after a smaller grant`, Holding.withCommand(async (broam, desk) => {
       const { serving: srv } = broam;
-      const { instance, model, week } = INSTANCE[agent];
+      const { instance, model } = INSTANCE[agent];
       await linkThread(srv, desk, "ask-1", agent, "conv-ask-1");
       await broam.close();
 
@@ -150,7 +150,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
       const carryRun = desk.runs("ask-1").find((r) => r.message === carryOn.messageId)!;
       assert.equal(carryRun.status, "completed");
       assert.ok((carryRun.startedAt ?? 0) <= (desk.run("ask-1", queuedRun).startedAt ?? Infinity), "carry-on message runs before queued follow-up");
-      assert.match(desk.notes.get(carryRun.id) ?? "", new RegExp(`1% of ${week}`, "u"));
+      assert.match(desk.notes.get(carryRun.id) ?? "", /^A person lets this thread use \$21 in all, beyond its budget, until /u);
 
       // Once admitted, `need` disappears from views (even if the thread is later blocked again after override withdrawal).
       await srv.change("override.withdraw", { override: (await srv.overview()).overrides[0]!.id });
@@ -385,17 +385,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     const noPrice = await srv.asked("need.ask", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "no-req" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": noReqHeld });
     assert.equal(noPrice.refused?.code, "no-price");
 
-    // 2. Priced thread with provider-limit -> ask is null and need.ask is refused with provider-limit.
-    srv.xolotl.reads.push({ at: srv.clock.now - 2, provider: "claude", windows: [{ name: "7d", used: 100, resetsAt: srv.clock.now + 3 * DAY, length: WEEK }] });
-    await srv.broam.look();
-    const provRefused = await srv.asked("need.ask", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "prov-lim" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "message-id": "m-prov" });
-    assert.equal(provRefused.refused?.code, "provider-limit");
-
-    // Restore pool below 100% and hold `prov-lim`.
-    srv.xolotl.reads.push({ at: srv.clock.now - 1, provider: "claude", windows: [{ name: "7d", used: 20, resetsAt: srv.clock.now + 3 * DAY, length: WEEK }] });
-    await srv.broam.look();
-
-    // 3. Adversarial/unparseable reply -> state: "none", grants nothing by itself; lost T3 Code reply + restart sends one command.
+    // 2. Adversarial/unparseable reply -> state: "none", grants nothing by itself; lost T3 Code reply + restart sends one command.
     const heldRun = desk.send("prov-lim");
     assert.equal((await desk.over("prov-lim", heldRun)).failure?.class, "usage_limit");
     await broam.isHeld("prov-lim");
@@ -417,6 +407,12 @@ suite("asking a held thread what it needs (need.ask)", () => {
     // Answer grants nothing: next user prompt is still refused!
     const stillBlocked = desk.send("prov-lim");
     assert.equal((await desk.over("prov-lim", stillBlocked)).failure?.class, "usage_limit");
+
+    // 3. Priced thread with provider-limit -> ask is null and need.ask is refused with provider-limit.
+    srv.xolotl.reads.push({ at: srv.clock.now - 2, provider: "claude", windows: [{ name: "7d", used: 100, resetsAt: srv.clock.now + 3 * DAY, length: WEEK }] });
+    await srv.broam.look();
+    const provRefused = await srv.asked("need.ask", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "prov-lim" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "message-id": "m-prov" });
+    assert.equal(provRefused.refused?.code, "provider-limit");
     assert.deepEqual(srv.said.filter((text) => !text.includes("The socket ended")), []);
   }, preparePrice("claude-code", "conv-prov-lim")));
 
@@ -615,7 +611,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     const curLabel = (await srv.person("thread", { thread: ref })).label;
     await srv.person("thread.label", { "change-id": randomUUID(), thread: ref, owner: null, "whole-period": false, saw: curLabel });
     // Close only Claude so Codex stays open for thread.move checks.
-    await broam.shareOn("claude/7d", 0);
+    await broam.fill("claude", 92);
 
     // Fresh Broam always lists the usual work types in both overview and threads even before any label or cap exists.
     assert.deepEqual(
@@ -857,8 +853,8 @@ suite("asking a held thread what it needs (need.ask)", () => {
     await until(() => desk.runs("r3-queue").at(-1)?.status === "completed");
 
     // --- r5090356899: move after an answer sends AFTER_ASK_CARRY_ON as a message to Codex, NEVER resuming the ask run ---
-    // Close Claude only while leaving Codex open (10%).
-    await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: "claude/7d", share: 0 }, { target: { kind: "budget", budget: "storefront" }, pool: "codex/7d", share: 10 }] });
+    // Claude is down to its reserve, and Codex is not.
+    await broam.openOn("codex");
     const h7 = desk.send("r7-move");
     assert.equal((await desk.over("r7-move", h7)).failure?.class, "usage_limit");
     await broam.isHeld("r7-move");
@@ -1017,7 +1013,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     await linkThread(srv, desk, "cont-move", "claude-code", "conv-cont-move");
     await broam.close();
 
-    // 1. Budget opened -> "Storefront opened on Claude", survives restart while running, clears when ended!
+    // 1. Budget opened -> "Storefront opened", survives restart while running, clears when ended!
     const hOpen = desk.send("cont-open");
     assert.equal((await desk.over("cont-open", hOpen)).failure?.class, "usage_limit");
     await broam.isHeld("cont-open");
@@ -1027,7 +1023,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "cont-open" } })).continued !== null);
     const vOpen = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "cont-open" } });
     assert.equal(vOpen.running, true);
-    assert.equal(vOpen.continued?.text, "Storefront opened on Claude");
+    assert.equal(vOpen.continued?.text, "Storefront opened");
     const atBeforeRestart = vOpen.continued!.at;
 
     // Restart Broam while the continued run is STILL in progress -> `continued` survives!
@@ -1035,7 +1031,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     await until(() => srv.box.isFollowed);
     await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "cont-open" } })).continued !== null);
     const vOpenRestart = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "cont-open" } });
-    assert.equal(vOpenRestart.continued?.text, "Storefront opened on Claude");
+    assert.equal(vOpenRestart.continued?.text, "Storefront opened");
     assert.equal(vOpenRestart.continued?.at, atBeforeRestart);
 
     // Once the continued run ends -> `continued` becomes null!
@@ -1057,21 +1053,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     await until(() => desk.runs("cont-ov").at(-1)?.status === "completed");
     await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "cont-ov" } })).continued === null);
 
-    // 3. Provider move -> `continued` is null while the moved run is in progress!
-    await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: "claude/7d", share: 0 }, { target: { kind: "budget", budget: "storefront" }, pool: "codex/7d", share: 10 }] });
-    const hMove = desk.send("cont-move");
-    assert.equal((await desk.over("cont-move", hMove)).failure?.class, "usage_limit");
-    await broam.isHeld("cont-move");
-    const holdMoveRun = Promise.withResolvers<void>();
-    desk.onDispatchedScript = (sent) => (sent.threadId === "cont-move" ? { tool: holdMoveRun.promise } : {});
-    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "cont-move" }, "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": hMove });
-    await until(() => desk.runs("cont-move").some((r) => r.status === "running" && r.model.instance === "codex"));
-    await sleep(60);
-    assert.equal((await srv.person("thread", { thread: { workspace: srv.box.id, thread: "cont-move" } })).continued, null, "a move must not show as continued");
-    holdMoveRun.resolve();
-    await until(() => desk.runs("cont-move").at(-1)?.status === "completed");
-
-    // 4. Person's own message while held -> `continued` is null!
+    // 3. Person's own message while held -> `continued` is null!
     await broam.close();
     const hPerson = desk.send("cont-person");
     assert.equal((await desk.over("cont-person", hPerson)).failure?.class, "usage_limit");
@@ -1090,11 +1072,21 @@ suite("asking a held thread what it needs (need.ask)", () => {
     holdPersonRun.resolve();
     await desk.over("cont-person", pRun);
 
+    // 4. Provider move -> `continued` is null while the moved run is in progress!
+    await broam.openOn("codex");
+    const hMove = desk.send("cont-move");
+    assert.equal((await desk.over("cont-move", hMove)).failure?.class, "usage_limit");
+    await broam.isHeld("cont-move");
+    const holdMoveRun = Promise.withResolvers<void>();
+    desk.onDispatchedScript = (sent) => (sent.threadId === "cont-move" ? { tool: holdMoveRun.promise } : {});
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "cont-move" }, "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": hMove });
+    await until(() => desk.runs("cont-move").some((r) => r.status === "running" && r.model.instance === "codex"));
+    await sleep(60);
+    assert.equal((await srv.person("thread", { thread: { workspace: srv.box.id, thread: "cont-move" } })).continued, null, "a move must not show as continued");
+    holdMoveRun.resolve();
+    await until(() => desk.runs("cont-move").at(-1)?.status === "completed");
+
     // 5. Week reset -> "Claude's week reset" while running, null when ended!
-    // Storefront already spent ~4% in the current week, so setting its share to 3% closes it cleanly without zeroing share;
-    // pushing the next week's reading (`used: 0`) is then what opens it.
-    await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: "claude/7d", share: 3 }] });
-    await srv.broam.look();
     const hReset = desk.send("cont-reset");
     assert.equal((await desk.over("cont-reset", hReset)).failure?.class, "usage_limit");
     await broam.isHeld("cont-reset");
@@ -1371,11 +1363,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
   test("round 2 r5091045766: reserve pays 100% of a solo question interval (even with multiple requests) and time-proportional share of a mixed interval", async () => {
     const { Store } = await import("../src/store/store.ts");
     const { TurnStore } = await import("../src/store/turn-store.ts");
-    const { Budgets } = await import("../src/budgets/budgets.ts");
-    const { Labels } = await import("../src/labels/labels.ts");
-    const { Counting } = await import("../src/budgets/counting.ts");
-    const { Pools } = await import("../src/pools/pools.ts");
-    const { purposesOf } = await import("../src/workspaces/whose.ts");
+    const { wired } = await import("./wired.ts");
     const { MONDAY } = await import("./told.ts");
 
     const store = new Store(null);
@@ -1447,10 +1435,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
       usage: [{ account: "acc-1", client: "c1", session: "s-boundary", provider: "claude", model: "claude-opus-5-6", requests: 2, tokens: 2000, price: 200, unpricedTokens: 0 }],
     });
 
-    const budgets = new Budgets(store);
-    const labels = new Labels(store, () => budgets.now().covers, () => now);
-    const counting = new Counting(store, { budgets, held: () => [], runSpans: () => turnStore.runSpans() });
-    const pools = new Pools(store, { intervals: async () => ({ next: now, intervals: [] }), accounts: async () => [] }, [], purposesOf(store, labels), counting, () => now);
+    const { pools } = wired(store, { intervals: async () => ({ next: now, intervals: [] }), accounts: async () => [] }, () => now, () => ({ held: [], claims: [], runSpans: turnStore.runSpans() }));
     pools.pass();
 
     const paid = store.paidBack(limit).filter(({ kind }) => kind === "need");
@@ -1461,16 +1446,13 @@ suite("asking a held thread what it needs (need.ask)", () => {
     assert.ok(paidMixed !== undefined && Math.abs(paidMixed.percent - 5) < 0.05, `mixed interval must pay time-proportional 5% from reserve (got ${paidMixed?.percent})`);
     assert.equal(paidBoundary, undefined, `r5092040667: interval after ended ask span must pay 0 from reserve (got ${paidBoundary?.percent})`);
 
-    // Interval invariance through full Counting/Pools pass (including Round 6 r5093405326): counting t4 right at
-    // t4 + INTERVAL BEFORE markNeedRun, recordNeedAnswer, or late span ends arrive produces the exact same paidBack
-    // and counted records as recounting t4 later once markNeedRun, recordNeedAnswer, and late ends/begins arrive!
+    // A question is paid for as soon as its interval is counted, although the store has not heard yet that it was asked.
     const t4 = MONDAY + 3 * INTERVAL;
     store.saveSessions("env-1", "t-inv", "r-inv", ["s-inv"], t4);
     store.recordReadings([{ ...limit, at: t4 + INTERVAL - 10, used: 80, resetsAt }], true, t4 + INTERVAL - 10);
     store.setState("intervals-to", t4 + INTERVAL);
     now = t4 + INTERVAL;
     const invPress = store.addNeed({ changeId: "p-inv", workspace: "env-1", thread: "t-inv", heldRun: "h4", messageId: "m-inv", provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: t4 + 10, by })!;
-    // Intentionally hold store.markNeedRun and store.recordNeedAnswer until AFTER the first count!
     turnStore.recordRunBegan("env-1", "t-inv", "ask-inv", t4 + 10, { provider: "claude", kind: "asked", needNumber: invPress.number, needAdmittedAt: t4 + 10, beganMs: (t4 + 10) * 1000 });
     turnStore.recordRunBegan("env-1", "t-inv", "ord-inv", t4 + 60, { provider: "claude", kind: "ordinary", beganMs: (t4 + 60) * 1000 });
     store.recordInterval({
@@ -1479,26 +1461,11 @@ suite("asking a held thread what it needs (need.ask)", () => {
     });
     pools.pass();
     const paidBeforeLate = store.paidBack(limit).filter(({ interval }) => interval === t4);
-    const countedBeforeLate = store.counted(limit).find(({ interval }) => interval === t4);
     // Pass 1 must already pay ~10.94% (= 20 * 290 / (290 + 240)) from reserve even with markNeedRun not delivered yet!
     const expectedT4 = 20 * (290 / (290 + 240));
     assert.equal(paidBeforeLate.length, 1, "t4 reserve payment must be written on first pass before markNeedRun arrives");
     assert.equal(paidBeforeLate[0]!.allowance, `need-${invPress.number}`);
     assert.ok(Math.abs(paidBeforeLate[0]!.percent - expectedT4) < 0.05, `expected ~${expectedT4.toFixed(2)}% on first pass, got ${paidBeforeLate[0]!.percent}`);
-
-    // Now deliver the late worker history (markNeedRun + recordNeedAnswer) AND late span ends/begins AFTER t4 + INTERVAL, and recount t4.
-    store.markNeedRun(invPress.number, "ask-inv", t4 + 10);
-    store.recordNeedAnswer(invPress.number, "ask-inv", t4 + 10, t4 + INTERVAL + 12, { kind: "none" });
-    turnStore.recordRunEnded("env-1", "t-inv", "ask-inv", t4 + INTERVAL + 12, (t4 + 30) * 1000);
-    turnStore.recordRunEnded("env-1", "t-inv", "ord-inv", t4 + INTERVAL + 15, (t4 + 120) * 1000);
-    turnStore.recordRunBegan("env-1", "t-inv", "ord-inv-late", t4 + INTERVAL + 20, { provider: "claude", kind: "ordinary", beganMs: (t4 + 150) * 1000 });
-    store.uncountFrom(limit, t4);
-    store.setReached(limit, t4);
-    pools.pass();
-    const paidAfterLate = store.paidBack(limit).filter(({ interval }) => interval === t4);
-    const countedAfterLate = store.counted(limit).find(({ interval }) => interval === t4);
-    assert.deepEqual(paidAfterLate, paidBeforeLate, "r5093405326: recounting after late markNeedRun, recordNeedAnswer, and run_span ends/begins must write the exact same reserve payment");
-    assert.deepEqual(countedAfterLate, countedBeforeLate, "r5093405326: recounting after late history and run_span ends/begins must write the exact same counted row");
 
     turnStore.close();
     store.close();
@@ -1988,7 +1955,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     await linkThread(srv, desk, "r6-live", "claude-code", "conv-r6-live");
     await linkThread(srv, desk, "r6-restart", "claude-code", "conv-r6-restart");
     // Keep Claude closed and Codex open throughout.
-    await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: "claude/7d", share: 0 }, { target: { kind: "budget", budget: "storefront" }, pool: "codex/7d", share: 10 }] });
+    await broam.openOn("codex");
     desk.nextReply = (_t, _r, note) => (note?.includes("model requests") ? "2-4 requests: finish original work" : undefined);
 
     const runSetup = async (tid: string): Promise<{ readonly h0: string; readonly q2: string; readonly q3: string }> => {

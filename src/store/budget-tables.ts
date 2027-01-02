@@ -25,6 +25,8 @@ CREATE TABLE budget_lifetime_spend (budget_id TEXT PRIMARY KEY REFERENCES budget
 -- Each cut of a share after which what was used before counts by the larger share.
 CREATE TABLE budget_grandfather (id TEXT PRIMARY KEY, budget_id TEXT NOT NULL REFERENCES budget(id), cut_at INTEGER NOT NULL, old_share REAL NOT NULL, new_share REAL NOT NULL) STRICT;
 CREATE INDEX grandfather_of_budget ON budget_grandfather (budget_id, cut_at);
+-- Each interval once it was counted for combined capacity: what all weeks that are known took together then, in US dollars for seven days, or NULL, and who lent what was borrowed in it, as JSON: {budget: usd}.
+CREATE TABLE combined_interval (start INTEGER PRIMARY KEY, capacity_usd REAL, lent_json TEXT NOT NULL) STRICT;
 -- Shares for later. "status" is "pending", "applied", "blocked" or "cancelled".
 CREATE TABLE share_schedule (
   id TEXT PRIMARY KEY, budget_id TEXT NOT NULL REFERENCES budget(id), target_share REAL NOT NULL, effective_at INTEGER NOT NULL,

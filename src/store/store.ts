@@ -3,7 +3,6 @@ import { mkdirSync } from "node:fs";
 import type { SQLInputValue, SQLOutputValue } from "node:sqlite";
 
 import type { Borrower } from "../decisions/borrowers.ts";
-import type { StoredNarrowed } from "../decisions/standing.ts";
 import type { Amount, BudgetId, KnownProvider, OverrideId, Owner, PoolId, ReadyItemId, Share } from "../interface/v0-2/http-api.generated.ts";
 import { isLimit } from "../pools/limits.ts";
 import { summed, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
@@ -111,7 +110,9 @@ CREATE TABLE IF NOT EXISTS override (
   issuer TEXT NOT NULL, subject TEXT NOT NULL, name TEXT,
   withdrawn_at INTEGER, withdrawn_number INTEGER,
   -- What it may pay of combined capacity in all, in US dollars. What its "paid" rows have in "usd" is gone of that. NULL for "no-limit", and where nobody knows what a percent takes. Both are NULL for one that had ended before 0.3.0.
-  usd REAL, expires_at INTEGER
+  usd REAL, expires_at INTEGER,
+  -- 1 when the person confirmed that it may use what a time reservation keeps for another budget.
+  confirms_reservations INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX IF NOT EXISTS override_of_thread ON override (workspace, thread);
 -- Each weekly pool that an override counts on, with its period when granted and what it paid once that period is settled.
@@ -122,10 +123,8 @@ CREATE TABLE IF NOT EXISTS override_pool (
   PRIMARY KEY (override_id, provider, account, window)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS override_of_pool ON override_pool (provider, account, window);
--- The budget that may borrow on each weekly pool, as JSON: {budget, since, usedAt, passed: [budget]}.
+-- The budget that may borrow of combined capacity, under an empty "pool", as JSON: {budget, since, usedAt, passed: [budget]}.
 CREATE TABLE IF NOT EXISTS borrower (pool TEXT PRIMARY KEY, borrower TEXT NOT NULL) STRICT;
--- Budgets whose gate is currently narrowed on each weekly pool, as JSON: {periodStart, budgets: [budget]}.
-CREATE TABLE IF NOT EXISTS narrowed (pool TEXT PRIMARY KEY, narrowed TEXT NOT NULL) STRICT;
 -- "silent_since" is since when its T3 Code server has not answered, or NULL.
 CREATE TABLE IF NOT EXISTS workspace (id TEXT PRIMARY KEY, joined_at INTEGER NOT NULL, removed_at INTEGER, silent_since INTEGER) STRICT;
 -- Each time that a workspace joined, with the digest of its token and everything that came with it. The first that is left is in effect. The first use of a token deletes those before it, and puts what came with it into effect.
@@ -152,7 +151,7 @@ CREATE TABLE IF NOT EXISTS removed_charge (
   workspace TEXT NOT NULL, thread TEXT, owner TEXT, work_type TEXT, operator TEXT, scheduled INTEGER,
   PRIMARY KEY (change, interval, client, session)
 ) STRICT, WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS project (workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE, id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (workspace, id)) STRICT;
+CREATE TABLE IF NOT EXISTS project (workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE, id TEXT NOT NULL, name TEXT NOT NULL, repo TEXT, PRIMARY KEY (workspace, id)) STRICT;
 CREATE TABLE IF NOT EXISTS thread_group (id TEXT PRIMARY KEY, name TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS thread (
   workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE, id TEXT NOT NULL,
@@ -301,6 +300,8 @@ export interface Project {
   readonly workspace: string;
   readonly id: string;
   readonly name: string;
+  /** Its repository, or `null` when nothing said it. */
+  readonly repo?: string | null;
 }
 
 export const WORKSPACE_HELD = (workspace: string): string => `workspace:${workspace}:held`;
@@ -519,7 +520,7 @@ export interface KnownSession {
   readonly sinceNumber: number;
 }
 /** Which kind of allowance paid for a charge. */
-export type AllowanceKind = "override" | "need" | "release" | "returning";
+export type AllowanceKind = "override" | "need" | "windfall" | "release" | "returning";
 /** What an allowance paid of one charge. */
 export interface PaidBack extends Pick<Charge, "interval" | "client" | "session" | "model"> {
   readonly budget: BudgetId;
@@ -607,6 +608,12 @@ export interface StoredOverride {
   readonly withdrawnAt: Seconds | null;
   readonly withdrawnNumber: number | null;
   readonly pools: readonly OverridePool[];
+  /** What it may pay of combined capacity in all, in US dollars. `null` without a limit, and where nobody knew what capacity there is. */
+  readonly usd: number | null;
+  /** `null` for one that had ended before 0.3.0. */
+  readonly expiresAt: Seconds | null;
+  /** Whether the person confirmed that it may use what a time reservation keeps for another budget. */
+  readonly confirmsReservations: boolean;
 }
 
 export interface NewOverride extends Omit<StoredOverride, "number" | "id" | "withdrawnAt" | "withdrawnNumber" | "pools"> {
@@ -845,16 +852,22 @@ export class Store {
   }
 
   /** Ends the measuring of an account that is gone. Its settled periods stay, and with them what everyone used in them. */
-  endAccount({ provider, id }: Account, at: Seconds = Infinity): void {
+  endAccount({ provider, id }: Account, at: Seconds = Infinity, { budgetOf = this.recordedBudgets(), snapshot }: NonNullable<Parameters<Store["deleteBefore"]>[1]> = {}): void {
     this.transaction(() => {
+      // The calendar weeks that are over are worked out with what is deleted here for the last time. In the one that goes on, what the account was used for is missing from the report from now on.
+      const whole = Number.isFinite(at) ? weekFrom(at) - WEEK : 0;
+      if (snapshot !== undefined) {
+        snapshot(whole);
+        this.#freezeWeeks(whole);
+      }
       for (const table of ["reading", "usage_limit", "counted", "paid"]) this.#run(`DELETE FROM ${table} WHERE provider = ? AND account = ?`, provider, id);
       this.#run("DELETE FROM state WHERE substr(name, 1, length(?1)) = ?1", firstReadingOf({ provider, account: id, window: "" }));
       // When it comes back, or when nothing says whose something was by `at`, what is settled must not count again.
       if (HELD_BY_XOLOTL.has(provider)) {
-        this.#deleteUsage("usage.provider = ? AND account = ?", [provider, id], this.recordedBudgets());
+        this.#deleteUsage("usage.provider = ? AND account = ?", [provider, id], budgetOf);
       } else {
         const before = Math.min(at, Number.MAX_SAFE_INTEGER);
-        this.#deleteUsage(`usage.provider = ?1 AND start < ?3 AND (account IN (?2, '') OR ${NAMED_AT} >= ?3)`, [provider, id, before], this.recordedBudgets());
+        this.#deleteUsage(`usage.provider = ?1 AND start < ?3 AND (account IN (?2, '') OR ${NAMED_AT} >= ?3)`, [provider, id, before], budgetOf);
       }
       for (const [pool, entry] of this.expectedResets()) {
         if (pool.startsWith(`${provider}/`) && entry.account === id) this.#set(EXPECTED_RESET(pool), null, "account-ended", Math.min(at, Number.MAX_SAFE_INTEGER));
@@ -1041,22 +1054,22 @@ export class Store {
     return this.#all(`SELECT interval, client, session, model, budget, kind, allowance, percent FROM paid WHERE ${OPEN_IN("paid")} ORDER BY interval, rowid`, provider, account, window) as unknown as PaidBack[];
   }
 
-  keepCounted({ provider, account, window }: Pool, { interval, start, from, used, loans, lent }: Counted, paid: readonly PaidBack[]): void {
-    this.transaction(() => {
-      this.#run("INSERT INTO counted VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, interval, start, from, used, loans, JSON.stringify(Object.fromEntries(lent)));
-      for (const { client, session, model, budget, kind, allowance, percent } of paid) this.#run("INSERT INTO paid (provider, account, window, interval, client, session, model, budget, kind, allowance, percent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, interval, client, session, model, budget, kind, allowance, percent);
-    });
+  /** Keeps what was paid of one interval on a limit. `budget` is the path that 0.2 knows the budget by, and `usd` is `null` on a limit that is inside another, where the same payment stands too. */
+  addPaid({ provider, account, window }: Pool, paid: readonly (PaidBack & { readonly budgetId: string; readonly usd: number | null })[]): void {
+    for (const { interval, client, session, model, budget, kind, allowance, percent, budgetId, usd } of paid) {
+      this.#run("INSERT INTO paid (provider, account, window, interval, client, session, model, budget, kind, allowance, percent, budget_id, usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, interval, client, session, model, budget, kind, allowance, percent, budgetId, usd);
+    }
   }
 
   // Overrides.
 
   /** Keeps a new override with the weekly pools that it counts on, and gives it with its ID. */
-  addOverride({ changeId, workspace, thread, provider, model, amount, at, by, pools }: NewOverride): StoredOverride {
+  addOverride({ changeId, workspace, thread, provider, model, amount, at, by, pools, usd, expiresAt, confirmsReservations }: NewOverride): StoredOverride {
     return this.transaction(() => {
       const order = this.#nextNumber();
       const seq = (this.#get("SELECT count(*) AS count FROM override")!["count"] as number) + 1;
       const id = `override-${seq}`;
-      this.#run("INSERT INTO override (number, id, change_id, workspace, thread, provider, model, amount, at, issuer, subject, name, withdrawn_at, withdrawn_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)", order, id, changeId, workspace, thread, provider, model, JSON.stringify(amount), at, by.issuer, by.subject, by.name);
+      this.#run("INSERT INTO override (number, id, change_id, workspace, thread, provider, model, amount, at, issuer, subject, name, withdrawn_at, withdrawn_number, usd, expires_at, confirms_reservations) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)", order, id, changeId, workspace, thread, provider, model, JSON.stringify(amount), at, by.issuer, by.subject, by.name, usd, expiresAt, confirmsReservations ? 1 : 0);
       for (const pool of pools) this.#run("INSERT INTO override_pool VALUES (?, ?, ?, ?, ?, ?, NULL)", id, pool.provider, pool.account, pool.window, pool.periodStart, pool.until);
       return this.override(id)!;
     });
@@ -1086,13 +1099,6 @@ export class Store {
     });
   }
 
-  /** Forgets what was written down from an interval on, so that it is counted again. */
-  uncountFrom({ provider, account, window }: Pool, interval: Seconds): void {
-    this.transaction(() => {
-      for (const table of ["counted", "paid"]) this.#run(`DELETE FROM ${table} WHERE ${OPEN_IN(table)} AND interval >= ?`, provider, account, window, interval);
-    });
-  }
-
   /** The budget that may borrow on each pool. */
   borrowers(): Map<PoolId, Borrower> {
     return new Map(this.#all("SELECT pool, borrower FROM borrower").map(({ pool, borrower }) => [pool as PoolId, JSON.parse(borrower as string) as Borrower]));
@@ -1102,14 +1108,6 @@ export class Store {
     else this.#run("INSERT INTO borrower VALUES (?, ?) ON CONFLICT DO UPDATE SET borrower = excluded.borrower", pool, JSON.stringify(borrower));
   }
 
-  /** Budgets whose gate is currently narrowed on each weekly pool. */
-  narrowed(): Map<PoolId, StoredNarrowed> {
-    return new Map(this.#all("SELECT pool, narrowed FROM narrowed").map(({ pool, narrowed }) => [pool as PoolId, JSON.parse(narrowed as string) as StoredNarrowed]));
-  }
-  keepNarrowed(pool: PoolId, narrowed: StoredNarrowed | null): void {
-    if (narrowed === null) this.#run("DELETE FROM narrowed WHERE pool = ?", pool);
-    else this.#run("INSERT INTO narrowed VALUES (?, ?) ON CONFLICT DO UPDATE SET narrowed = excluded.narrowed", pool, JSON.stringify(narrowed));
-  }
 
   /** The settled periods of a pool that ended after a time, whichever account that was, and whose work says what one percent takes. */
   settledEnds({ provider, window }: Pick<Limit, "provider" | "window">, since: Seconds): { readonly account: string; readonly end: Seconds }[] {
@@ -1309,18 +1307,24 @@ export class Store {
       }
       const whole = weekFrom(until);
       snapshot?.(whole);
-      for (const table of ["weekly_snapshot", "weekly_breakdown"]) this.#run(`UPDATE ${table} SET frozen = 1 WHERE week_start < ? AND frozen = 0`, whole);
+      this.#freezeWeeks(whole);
       for (const { provider } of this.#all("SELECT DISTINCT provider FROM usage")) this.#deleteUsage("usage.provider = ? AND start < ?", [provider!, needed.get(provider as string) ?? until], budgetOf);
       this.#run("DELETE FROM paid WHERE interval < ?", Math.min(until, ...needed.values()));
       this.#run("DELETE FROM removed_charge WHERE interval < ?", Math.min(until, ...needed.values()));
       this.#run("DELETE FROM reported_reading WHERE known < ?", until);
       this.#run("DELETE FROM recorded WHERE EXISTS (SELECT 1 FROM recorded AS next WHERE next.name = recorded.name AND next.number > recorded.number AND next.at < ?)", until);
       this.#run("DELETE FROM interval WHERE start < ?", until);
+      this.#run("DELETE FROM combined_interval WHERE start < ?", until);
       this.#run("DELETE FROM measured_session WHERE latest < ?", until);
       this.#run("DELETE FROM measured_model WHERE hour < ?", until);
       this.#run("DELETE FROM thread_move WHERE at < ?", until);
       this.#run("DELETE FROM thread_need WHERE at < ?", until);
     });
+  }
+
+  /** Has nothing change the calendar weeks any more that began before a time. */
+  #freezeWeeks(before: Seconds): void {
+    for (const table of ["weekly_snapshot", "weekly_breakdown"]) this.#run(`UPDATE ${table} SET frozen = 1 WHERE week_start < ? AND frozen = 0`, before);
   }
 
   /** Is another number once another connection has written something, for one that only reads. What it read before holds as long as the number stays the same. */
@@ -1455,12 +1459,12 @@ export class Store {
 
   saveProjects(projects: readonly Project[]): void {
     this.transaction(() => {
-      for (const { workspace, id, name } of projects) if (this.isJoined(workspace)) this.#run("INSERT INTO project VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET name = excluded.name", workspace, id, name);
+      for (const { workspace, id, name, repo = null } of projects) if (this.isJoined(workspace)) this.#run("INSERT INTO project VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET name = excluded.name, repo = coalesce(excluded.repo, repo)", workspace, id, name, repo);
     });
   }
 
   projects(): Project[] {
-    return this.#all("SELECT project.workspace, project.id, project.name FROM project JOIN workspace ON workspace.id = project.workspace WHERE workspace.removed_at IS NULL ORDER BY project.name, project.id") as unknown as Project[];
+    return this.#all("SELECT project.workspace, project.id, project.name, project.repo FROM project JOIN workspace ON workspace.id = project.workspace WHERE workspace.removed_at IS NULL ORDER BY project.name, project.id") as unknown as Project[];
   }
 
   /** Keeps threads, and says whether one is new or can be for something else now. They stay when T3 Code deletes them, because what they used stays charged to them. */
@@ -2108,7 +2112,7 @@ const moveOf = (row: Row): StoredMove => ({
   endedAt: row["ended_at"] as Seconds | null,
 });
 
-const overrideOf = ({ number, id, change_id: changeId, workspace, thread, provider, model, amount, at, issuer, subject, name, withdrawn_at: withdrawnAt, withdrawn_number: withdrawnNumber }: Row, pools: readonly OverridePool[]): StoredOverride => ({
+const overrideOf = ({ number, id, change_id: changeId, workspace, thread, provider, model, amount, at, issuer, subject, name, withdrawn_at: withdrawnAt, withdrawn_number: withdrawnNumber, usd, expires_at: expiresAt, confirms_reservations: confirms }: Row, pools: readonly OverridePool[]): StoredOverride => ({
   number: number as number,
   id: id as OverrideId,
   changeId: changeId as string,
@@ -2121,5 +2125,8 @@ const overrideOf = ({ number, id, change_id: changeId, workspace, thread, provid
   by: { issuer: issuer as string, subject: subject as string, name: name as string | null },
   withdrawnAt: withdrawnAt as Seconds | null,
   withdrawnNumber: withdrawnNumber as number | null,
+  usd: usd as number | null,
+  expiresAt: expiresAt as Seconds | null,
+  confirmsReservations: confirms === 1,
   pools,
 });

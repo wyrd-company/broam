@@ -33,6 +33,7 @@ function makePool(charges: readonly Charge[], beforeWeeks: readonly { readonly e
     limit: CLAUDE,
     latest: null,
     previous: null,
+    learned: null,
     endedAt: null,
     prevEnd: 0,
     firstReadAt: null,

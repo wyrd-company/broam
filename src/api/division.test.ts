@@ -3,12 +3,10 @@ import { suite, test } from "node:test";
 
 import { CLAUDE, divided, limit, poolOf, standing } from "../../tests/standing.ts";
 import { MONDAY } from "../../tests/told.ts";
-import { Ready } from "../allowances/ready.ts";
 import { UNDIVIDED } from "../budgets/division.ts";
 import type { Corrections } from "../pools/limits.ts";
 import type { Measured } from "../pools/pools.ts";
 import { DAY } from "../pools/types.ts";
-import { TurnStore } from "../store/turn-store.ts";
 import { divisionView } from "./division.ts";
 
 const FABLE = limit("claude", "7d-fable");
@@ -79,28 +77,22 @@ suite("a week of which a part of the reserve is spent", () => {
     const pools = [poolOf(CLAUDE, { used: ordinary + overrides, by: { a: 20 + overrides }, paid: { a: overrides }, lent: { overrideUsed: new Map([["override-1", overrides]]) }, resetsIn: 3.5 * DAY })];
     const stands = standing(divided({ a: 90 }), pools);
     const [view] = divisionView({ now: MONDAY, corrections: [], standing: stands, covers: new Map(), revision: 0 }).pools;
-    const items = ["a", "b", "c", "d", "e", "f", "g", "h"].map((id) => ({ id, work: { kind: "owner", owner: id }, owner: id, providers: null, workspace: null }) as const);
-    const ready = new Ready({ store: new TurnStore(null), items: () => items, working: () => [], isCurrent: () => true, isPresent: () => true, canLaunch: () => true, eventsStopped: () => null, now: () => MONDAY, standing: () => stands });
-    ready.review();
-    const released = ready.releases().reduce((sum, { amount }) => sum + amount, 0);
-    return { unused: view!["above-reserve"]!, reaches: view!["reaches-reserve-at"], narrowed: stands.pools.get("claude/7d")!.narrowed.size, released: Math.round(released * 10) / 10 };
+    return { unused: view!["above-reserve"]!, reaches: view!["reaches-reserve-at"] };
   };
 
-  test("says that as much would go unused as ready work is released from", () => {
+  test("counts what allowances paid of the reserve as gone, and not as what would go unused", () => {
     // It comes to 85 and the 5 of the override, and ordinary work stops at 95.
-    assert.deepEqual(at(42.5, 5), { unused: 5, reaches: null, narrowed: 0, released: 5 });
-    assert.deepEqual(at(42.5, 0), { unused: 5, reaches: null, narrowed: 0, released: 5 }, "as without the override");
+    assert.deepEqual(at(42.5, 5), { unused: 5, reaches: null });
+    assert.deepEqual(at(42.5, 0), { unused: 5, reaches: null }, "as without the override");
   });
 
-  test("never says that some would go unused while the pool reaches its reserve or a gate narrows", () => {
+  test("never says that some would go unused while the pool reaches its reserve", () => {
     for (let overrides = 0; overrides <= 10; overrides += 2.5) {
       for (let ordinary = 38; ordinary <= 47; ordinary += 0.5) {
-        const { unused, reaches, narrowed, released } = at(ordinary, overrides);
-        const says = `${ordinary} and ${overrides} of the reserve: ${JSON.stringify({ unused, reaches, narrowed, released })}`;
+        const { unused, reaches } = at(ordinary, overrides);
+        const says = `${ordinary} and ${overrides} of the reserve: ${JSON.stringify({ unused, reaches })}`;
         assert.equal(unused, Math.round((90 - 2 * ordinary) * 10) / 10, says);
-        assert.equal(released, unused > 2 ? unused : 0, says);
         assert.equal(reaches !== null, unused < 0, says);
-        assert.equal(narrowed > 0, unused < -2, says);
       }
     }
   });

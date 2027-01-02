@@ -3,7 +3,7 @@ import type { Attribution, AttributionStep, BudgetRef, Places, ThreadId, Warning
 import type { Seconds } from "../pools/types.ts";
 import { UNASSIGNED_BUDGET } from "../store/budget-tables.ts";
 import type { StoredBudget, ThreadFacts } from "../store/books.ts";
-import type { PrunedFor, PrunedUse, Store } from "../store/store.ts";
+import type { Place, PrunedFor, PrunedUse, Store } from "../store/store.ts";
 import { STEPS, unknownType, workTypeNames } from "../work-types/work-types.ts";
 import { typeName } from "./labels.ts";
 
@@ -11,6 +11,18 @@ import { typeName } from "./labels.ts";
 
 export type FactsOf = (workspace: WorkspaceId, thread: ThreadId) => ThreadFacts;
 export const NO_FACTS: ThreadFacts = { pin: null, declared: null, parent: null, group: null, repo: null, project: null, workType: null, operator: null, isScheduled: false };
+
+/** What a start says of the thread that it is for, before there is one or before that says it itself. */
+export interface StartFacts {
+  /** The budget that it names, by its ID or its path of 0.2, or `null` when it names none. */
+  readonly owner: string | null;
+  /** The thread that it goes on in, when that is not a new one. */
+  readonly thread: ThreadId | null;
+  /** The thread that starts it, where T3 Code will record that one as its parent. */
+  readonly parent: ThreadId | null;
+  readonly project: string | null;
+  readonly workType: WorkType | null;
+}
 
 /** What something counts for. */
 export interface Counted {
@@ -31,6 +43,14 @@ type Chain = readonly ThreadFacts[];
 function saidIn<Value>(chain: Chain, of: (facts: ThreadFacts) => Value | null): Said<Value> {
   const index = chain.findIndex((facts) => of(facts) !== null);
   return index === -1 ? NOBODY : { value: of(chain[index]!), from: index === 0 ? "thread" : "ancestor" };
+}
+
+/** What leads from what a start names to what is known of it. */
+export interface KnownPlaces {
+  /** Where a path of 0.2 leads. */
+  readonly pathOf: (path: string) => string | null;
+  /** The repository of a project. */
+  readonly repoOf: (workspace: WorkspaceId, project: string) => string | null;
 }
 
 /** What leads to which budget while the same budgets are active. */
@@ -55,6 +75,7 @@ interface Leads {
  */
 export class Attributions {
   readonly #facts: FactsOf;
+  readonly #places: KnownPlaces;
   readonly #budgets: readonly StoredBudget[];
   readonly #byId: ReadonlyMap<string, StoredBudget>;
   readonly #slices: ReadonlyMap<string, readonly StoredBudget[]>;
@@ -65,8 +86,9 @@ export class Attributions {
   readonly #known = new Map<string, ThreadFacts>();
   readonly #found = new Map<string, Counted>();
 
-  constructor(budgets: readonly StoredBudget[], types: ReadonlySet<string>, facts: FactsOf) {
+  constructor(budgets: readonly StoredBudget[], types: ReadonlySet<string>, facts: FactsOf, known: KnownPlaces = { pathOf: () => null, repoOf: () => null }) {
     this.#facts = facts;
+    this.#places = known;
     this.#budgets = budgets.filter(({ parent }) => parent === null);
     this.#byId = new Map(budgets.map((one) => [one.id, one]));
     this.#slices = Map.groupBy(budgets.filter(({ parent }) => parent !== null).toSorted((one, other) => one.priority - other.priority || one.createdAt - other.createdAt), ({ parent }) => parent!);
@@ -140,6 +162,23 @@ export class Attributions {
       above = own;
     }
     return above!;
+  }
+
+  /** What a start counts for now, by what it says of its thread and by what is known of that already. */
+  ofStart(workspace: WorkspaceId, start: StartFacts): Counted {
+    const known = start.thread === null ? NO_FACTS : this.#factsOf(workspace, start.thread);
+    const project = start.project ?? known.project;
+    const owner = start.owner === null ? null : (this.#places.pathOf(start.owner) ?? (this.#byId.has(start.owner) ? start.owner : null));
+    const facts: ThreadFacts = {
+      ...known,
+      declared: owner ?? known.declared,
+      parent: start.parent ?? known.parent,
+      project,
+      repo: known.repo ?? (project === null ? null : this.#places.repoOf(workspace, project)),
+      workType: start.workType !== null && (this.#types.has(start.workType) || known.workType === null) ? start.workType : known.workType,
+    };
+    if (facts.parent === null) return this.#decide(workspace, [facts], null, this.#stretchOf(Infinity));
+    return this.#decide(workspace, [facts, ...this.#above(workspace, facts.parent).chain], this.of(workspace, facts.parent), this.#stretchOf(Infinity));
   }
 
   #decide(workspace: string, chain: Chain, above: Counted | null, stretch: number): Counted {
@@ -240,7 +279,7 @@ export class Attributions {
 export const refOf = ({ id, name }: StoredBudget): BudgetRef => ({ id, name });
 
 /** `facts` can have those of a thread that is still to come, and the store the others. */
-export const attributions = ({ books }: Pick<Store, "books">, facts: FactsOf = (workspace, thread) => books.factsOf({ workspace, thread })): Attributions => new Attributions(books.budgets(), workTypeNames(books), facts);
+export const attributions = ({ books }: Pick<Store, "books">, facts: FactsOf = (workspace, thread) => books.factsOf({ workspace, thread })): Attributions => new Attributions(books.budgets(), workTypeNames(books), facts, { pathOf: (path) => books.alias(path)?.budget ?? null, repoOf: (workspace, project) => books.repoOfProject(workspace, project) });
 
 /** Says which thread a conversation is of. Where nobody had its key, the workspace that has the conversation does. */
 export function threadsBySession(store: Pick<Store, "threadSessions">): (use: Pick<PrunedUse, "workspace" | "session">) => { readonly workspace: string | null; readonly thread: string | null } {
@@ -265,3 +304,10 @@ export function budgetsOfUse(store: Pick<Store, "books" | "threadSessions">, by:
     return by.of(workspace, thread, use.interval).budget.id;
   };
 }
+
+/** What is known of a thread, by where T3 Code shows it at this moment, which can be written down a little later. */
+export const factsBy = ({ books }: Pick<Store, "books">, place: (workspace: WorkspaceId, thread: ThreadId) => Pick<Place, "project" | "parent" | "group"> | undefined): FactsOf => (workspace, thread) => {
+  const [kept, now] = [books.factsOf({ workspace, thread }), place(workspace, thread)];
+  if (now === undefined) return kept;
+  return { ...kept, parent: now.parent, group: now.group, project: now.project, repo: kept.project === now.project && kept.repo !== null ? kept.repo : books.repoOfProject(workspace, now.project) };
+};

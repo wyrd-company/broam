@@ -65,16 +65,15 @@ suite("whose turn it is to borrow", () => {
     assert.equal(looks.who({ ...given, claims: [run("a", { isRunning: false })] }), "b");
   });
 
-  test("ends once nothing is left, and the next one opens at 1%: the one that has borrowed least", () => {
+  test("ends once nothing is left, and the next one opens as soon as anything is: the one that has borrowed least", () => {
     const looks = new Looks();
     const works = [work("a"), work("b"), work("c")];
     assert.equal(looks.who({ pools: [pool({ a: 0, b: 0.1, c: 0.2 }, 1)], works }), "a");
     assert.equal(looks.who({ pools: [pool({ a: 0.1, b: 0.1, c: 0.2 }, 0.3)], works, claims: [run("a")] }), "a");
     assert.equal(looks.who({ pools: [pool({ a: 0.3, b: 0.1, c: 0.2 }, 0)], works, claims: [run("a")] }), null);
-    assert.equal(looks.who({ pools: [pool({ a: 0.3, b: 0.1, c: 0.2 }, 0.9)], works }), null);
-    const next = looks.look({ pools: [pool({ a: 0.3, b: 0.1, c: 0.2 }, 0.9)], works }).get(ALL)!;
+    const next = looks.look({ pools: [pool({ a: 0.3, b: 0.1, c: 0.2 }, 0)], works }).get(ALL)!;
     assert.deepEqual([next.first, next.isKept], ["b", false]);
-    assert.equal(looks.who({ pools: [pool({ a: 0.3, b: 0.1, c: 0.2 }, 1)], works }), "b");
+    assert.equal(looks.who({ pools: [pool({ a: 0.3, b: 0.1, c: 0.2 }, 0.1)], works }), "b");
   });
 
   test("one whose work does not go on comes after the others, and gets another turn once one of them has used its own", () => {
@@ -145,11 +144,11 @@ suite("whose turn it is to borrow", () => {
 
   test("a pool on which nothing can be borrowed gives nobody a turn that needs it", () => {
     const looks = new Looks();
-    const pools = [pool({ a: 0, b: 0.5 }), pool({ a: 0 }, 0.5, FABLE)];
+    const pools = [pool({ a: 0, b: 0.5 }), pool({ a: 0 }, 0, FABLE)];
     assert.equal(looks.who({ pools, works: [work("a", ALL, FABLE), work("b")] }), "b");
   });
 
-  test("whenever something would go on and 1% can be borrowed, some budget uses the turn within ten minutes, whatever fails", () => {
+  test("whenever something would go on and anything can be borrowed, some budget uses the turn within ten minutes, whatever fails", () => {
     let state = 11;
     const random = (): number => (state = (state * 48271) % 2147483647) / 2147483647;
     const budgets = ["a", "b", "c", "d"];

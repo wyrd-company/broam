@@ -336,7 +336,12 @@ export function takeStore(db: Database, now: Seconds): void {
     ALTER TABLE paid ADD COLUMN budget_id TEXT;
     ALTER TABLE paid ADD COLUMN usd REAL;
     ALTER TABLE override ADD COLUMN usd REAL;
-    ALTER TABLE override ADD COLUMN expires_at INTEGER;`);
+    ALTER TABLE override ADD COLUMN expires_at INTEGER;
+    ALTER TABLE override ADD COLUMN confirms_reservations INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE project ADD COLUMN repo TEXT;
+    -- Whose turn it was to borrow on single limits, and which gates were narrowed on them, says nothing about all of them together.
+    DELETE FROM borrower;
+    DROP TABLE narrowed;`);
   const settings = settingsOf(db);
   const isIndependent = independence(db);
   const changes = makeBudgets(db, settings, now);
@@ -357,7 +362,15 @@ export function takeTurns(db: Database, store: Database, now: Seconds): void {
     ALTER TABLE start ADD COLUMN wake_attempt INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE start ADD COLUMN delivered_unused_attempts INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE start ADD COLUMN woken_at INTEGER;
+    ALTER TABLE start ADD COLUMN told_at INTEGER;
     ALTER TABLE start ADD COLUMN next_try_at INTEGER;
+    ALTER TABLE start ADD COLUMN is_reserved INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE start ADD COLUMN release TEXT;
+    ALTER TABLE claim ADD COLUMN slice TEXT;
+    ALTER TABLE claim ADD COLUMN usd REAL;
+    ALTER TABLE claim ADD COLUMN release TEXT;
+    ALTER TABLE pending_send DROP COLUMN pools;
+    DROP INDEX start_reserved;
     CREATE INDEX start_queued ON start (created_at) WHERE status = 'queued';`);
 
   // Only a start can name an epic that nothing in the other file does.
@@ -372,11 +385,21 @@ export function takeTurns(db: Database, store: Database, now: Seconds): void {
   db.run("UPDATE start SET status = 'queued' WHERE status = 'waiting' AND for_thread IS NOT NULL");
   db.run("UPDATE start SET reserved = '{}' WHERE reserved <> '{}' AND (status <> 'admitted' OR (run_id IS NULL AND admitted_at <= ?) OR run_ended_at < ?)", now - BEGINS_WITHIN, intervalAt(numberOf(store.get("SELECT value FROM state WHERE name = 'intervals-to'"), "value") ?? 0));
   const rate = rates(store);
-  for (const { id, reserved } of db.all("SELECT id, reserved FROM start WHERE reserved <> '{}'")) {
-    // One model's work counts on several limits, each of which says the same in a percentage of its own.
-    const dollars = Object.entries(JSON.parse(reserved as string) as Record<string, number>).flatMap(([pool, percent]) => (rate.has(pool) ? [percent * rate.get(pool)!] : []));
-    if (dollars.length > 0) db.run("UPDATE start SET expected_usd = ? WHERE id = ?", Math.max(...dollars), id!);
-  }
+  // One model's work counts on several limits, each of which says the same in a percentage of its own.
+  const dollarsOf = (parts: string): number | null => {
+    const dollars = Object.entries(JSON.parse(parts) as Record<string, number>).flatMap(([pool, percent]) => (rate.has(pool) ? [percent * rate.get(pool)!] : []));
+    return dollars.length === 0 ? null : Math.max(...dollars);
+  };
+  for (const { id, reserved } of db.all("SELECT id, reserved FROM start WHERE reserved <> '{}'")) db.run("UPDATE start SET is_reserved = 1, expected_usd = ? WHERE id = ?", dollarsOf(reserved as string), id!);
+  for (const { number, parts } of db.all("SELECT rowid AS number, parts FROM claim")) db.run("UPDATE claim SET usd = ? WHERE rowid = ?", dollarsOf(parts as string), number!);
+  // What was released was a part of one limit each. What ready work gets from now on is in US dollars, and it gets that at the next look.
+  db.run("UPDATE release SET ended_at = ? WHERE ended_at IS NULL", now);
+  db.exec(`
+    ALTER TABLE start DROP COLUMN reserved;
+    ALTER TABLE start DROP COLUMN releases;
+    ALTER TABLE claim DROP COLUMN parts;
+    ALTER TABLE claim DROP COLUMN releases;
+    CREATE INDEX start_reserved ON start (admitted_at) WHERE status = 'admitted' AND is_reserved = 1;`);
 
   // One gate for each budget, without a pool. Its numbers go on, and what it is now is found again. The gate of a budget that is gone for good has nothing to go on as.
   const gates = Map.groupBy(db.all("SELECT budget, state, number, at, published_number FROM gate_state ORDER BY state = 'removed', number DESC"), ({ budget }) => aliases.get(budget as string));

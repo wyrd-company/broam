@@ -22,7 +22,7 @@ const AGENTS = ["claude-code", "codex", "antigravity"] as const;
 /** How long a thread can take to go on in a workspace that is well, once nothing blocks it: a round of five seconds, and a look. */
 const GOES_ON = 8000;
 /** How Broam's reason begins, which Antigravity's hook gives and T3 Code shows. */
-const HELD = "Storefront has no share of";
+const HELD = "Storefront has no rolling share";
 
 type Random = () => number;
 function randomOf(seed: number): Random {

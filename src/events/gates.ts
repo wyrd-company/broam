@@ -1,10 +1,10 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { inOrder } from "../budgets/division.ts";
 import { SecretError } from "../configuration/secrets.ts";
-import { gateOf, type Stands } from "../decisions/decisions.ts";
-import type { GateEvent, GateRemovedEvent } from "../interface/v0-2/gate-events.generated.ts";
-import type { BudgetId, GateState, PoolId } from "../interface/v0-2/http-api.generated.ts";
+import { budgetGate, guardOf, partGate, type Stands } from "../decisions/decisions.ts";
+import type { GateEvent, GateRemovedEvent } from "../interface/gate-events.generated.ts";
+import type { Blocker, BudgetGate, GateState, ProviderGuard } from "../interface/http-api.generated.ts";
+import type { Blocker as Found } from "../interface/v0-2/http-api.generated.ts";
 import { onChange, type Log } from "../log.ts";
 import { MINUTE, type Seconds } from "../pools/types.ts";
 import { STREAM, type EventSink, type Notice, type StreamEvent } from "../sources/nats.ts";
@@ -22,25 +22,35 @@ const EVENT_TYPE: Readonly<Record<GateState, GateEvent["type"]>> = {
   closed: "broam.gate.closed",
 };
 
-/** A pool as a part of an event's ID. */
-export const poolKey = (pool: PoolId): string => pool.replaceAll("%", "%25").replaceAll(":", "%3A");
+/** A name as a part of an event's ID. */
+const part = (name: string): string => name.replaceAll("%", "%25").replaceAll(":", "%3A");
 
 /**
- * Deterministic event ID and `Nats-Msg-Id` derived strictly from the gate (`budget`, `pool`), its `state`, and its
+ * Deterministic event ID and `Nats-Msg-Id` derived strictly from the gate (its budget or its limit), its `state`, and its
  * monotonic transition `number`. Never depends on randomness or unsettled period boundaries.
  */
-export const gateEventId = (budget: BudgetId, pool: PoolId, state: GateState | "removed", number: number): string =>
-  `gate:${budget}:${poolKey(pool)}:${state}:${number}`;
+export const gateEventId = ({ budget, pool, state, number }: Pick<StoredGateState, "budget" | "pool" | "state" | "number">): string => `gate:${part(budget === "" ? pool : budget)}:${state}:${number}`;
 
 /** Turns one stored gate row into its wire `GateEvent` or `GateRemovedEvent` payload. */
 export const gateEventOf = (row: StoredGateState): GateEvent | GateRemovedEvent => {
-  const id = gateEventId(row.budget, row.pool, row.state, row.number);
+  const id = gateEventId(row);
   const at = new Date(row.at * 1000).toISOString().replace(".000Z", "Z");
-  if (row.state === "removed") {
-    return { id, type: "broam.gate.removed", at, budget: row.budget, pool: row.pool };
-  }
-  return { id, type: EVENT_TYPE[row.state], at, gate: row.gate };
+  return row.state === "removed" ? { id, type: "broam.gate.removed", at, budget: row.budget } : { id, type: EVENT_TYPE[row.state], at, gate: row.gate };
 };
+
+/** What blocks some work, as it is published. What is about combined capacity is about no limit. */
+export const saidOf = ({ kind, text, pool }: Found): Blocker => ({ kind: kind === "type-cap" ? "old-limit" : kind, text, pool: ["budget", "sub-slice", "narrowed"].includes(kind) ? null : pool, reservation: null });
+
+/** Every gate that there is: that of each budget and sub-slice on combined capacity, and the guard of each limit. */
+export function gatesOf(stands: Stands): (BudgetGate | ProviderGuard)[] {
+  const { combined, pools } = stands;
+  const shown = ({ state, reasons, reopens }: ReturnType<typeof partGate>): Pick<BudgetGate, "state" | "reasons" | "reopens"> => ({ state, reasons: reasons.map(saidOf), reopens: reopens && { at: reopens.at, about: reopens.about, ...(reopens.expected === undefined ? {} : { expected: reopens.expected }) } });
+  return [
+    ...[...combined.budgets.keys()].map((budget): BudgetGate => ({ kind: "budget", budget, parent: null, ...shown(budgetGate(stands, budget)) })),
+    ...[...combined.parts.values()].map(({ id, parent }): BudgetGate => ({ kind: "budget", budget: id, parent, ...shown(partGate(stands, id)) })),
+    ...[...pools.values()].filter(({ kind }) => kind !== "other").map((pool): ProviderGuard => ({ kind: "provider", pool: pool.id, ...shown(guardOf(stands, pool)) })),
+  ];
+}
 
 export interface GateEventsParts {
   readonly store: Pick<TurnStore, "syncGates" | "pendingGateStates" | "markGatePublished" | "syncNotices" | "pendingNotices" | "markNoticePublished">;
@@ -58,7 +68,7 @@ export interface GateEventsParts {
 }
 
 /**
- * Persists gate transitions atomically in `TurnStore` (one row per budget × weekly pool), and what else there is to
+ * Persists gate transitions atomically in `TurnStore` (one row per budget and one per limit), and what else there is to
  * say, each once. Publishes what is unacknowledged asynchronously to NATS JetStream without ever blocking hooks, starts, or passes.
  */
 export class GateEvents {
@@ -104,16 +114,12 @@ export class GateEvents {
   }
 
   /**
-   * Synchronously compares every weekly gate against what was last recorded, writing any state changes in one SQLite
+   * Synchronously compares every gate against what was last recorded, writing any state changes in one SQLite
    * transaction and waking the background publisher. Never awaits NATS.
    */
   sync(): void {
     if (this.#stop.signal.aborted) return;
-    const stands = this.#parts.standing();
-    const budgets = inOrder(stands.division);
-    const weekly = [...stands.pools.values()].filter(({ kind }) => kind === "weekly");
-    const gates = budgets.flatMap((budget) => weekly.map(({ id }) => gateOf(stands, budget, id)));
-    const hasGates = this.#parts.store.syncGates(gates, new Set(budgets), this.#parts.now());
+    const hasGates = this.#parts.store.syncGates(gatesOf(this.#parts.standing()), this.#parts.now());
     const hasNotices = this.#parts.store.syncNotices(this.#parts.notices(), this.#parts.now());
     if (hasGates || hasNotices) this.#wake();
   }

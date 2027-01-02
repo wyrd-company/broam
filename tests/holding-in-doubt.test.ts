@@ -434,10 +434,12 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
     for (const agent of AGENTS) desk.open(agent, agent);
     for (const agent of AGENTS) await desk.over(agent, desk.send(agent));
     await until(async () => (await broam.heldNames()).length === 3);
-    const before = await broam.held();
+    // Nobody knows when a budget without a share opens, and 0.2 says a day from now for that.
+    const held = async (): Promise<unknown> => (await broam.held()).map(({ reopens: _, ...one }) => one);
+    const before = await held();
     await broam.serving.restart();
     await until(async () => (await broam.heldNames()).length === 3);
-    assert.deepEqual(await broam.held(), before);
+    assert.deepEqual(await held(), before);
     assert.ok(GATED.every((agent) => broam.isOnHold(agent, agent)));
     await broam.open();
     await until(() => AGENTS.every((agent) => desk.story(agent).join() === "refused,completed"));

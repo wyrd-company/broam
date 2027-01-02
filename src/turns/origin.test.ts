@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { suite, test } from "node:test";
 
 import { recordRunsFromRead, TurnStore } from "../store/turn-store.ts";
-import { idsAfter, idsOfAutoMove, idsOfMove, idsOfOverride, isAutomationRun, startModelsForRun } from "./going-on.ts";
+import { idsAfter, idsOfAutoMove, idsOfMove, idsOfOverride, isAutomationRun } from "./going-on.ts";
 import { idsOfNeed, needsIn } from "./need.ts";
 import { broamHeldRunOf, classifyRunSpan, isAutomationMessage, isPersonMessage } from "./origin.ts";
 import { hookEndsOwed, idsOfAsked, isCarryOnHeldBack, isQuestionSatisfied } from "./question.ts";
-import type { Model, Question, RunRead, ThreadRead } from "./types.ts";
+import type { Question, RunRead, ThreadRead } from "./types.ts";
 
 const runRead = (id: string, overrides: Partial<RunRead> = {}): RunRead => ({
   id,
@@ -108,18 +108,10 @@ suite("single message origin rule and carry-on model resolution", () => {
     assert.equal(hookEndsOwed(owed, personBegun, starts, false), true, "newer person hook ends owed question");
   });
 
-  test("r5093405074: carry-on broam:asked:<n> and Broam dispatches resolve models strictly by question/heldRun, never adjacent Start B or person run", () => {
-    const modelsA: readonly Model[] = [
-      { instance: "claudeAgent", model: "claude-opus-5-6" },
-      { instance: "codex", model: "gpt-6.2-sol" },
-    ];
-    const modelsB: readonly Model[] = [
-      { instance: "claudeAgent", model: "claude-opus-5-6" },
-      { instance: "antigravity", model: "gemini-3.8-flash" },
-    ];
+  test("r5093405074: what Broam sends into a thread is of whoever began the run that it goes on with, never of the run or start beside it", () => {
     const starts = [
-      { models: modelsA, messageId: "start-a-msg", runId: "r-a", at: 1 },
-      { models: modelsB, messageId: "start-b-msg", runId: "r-b", at: 2 },
+      { messageId: "start-a-msg", runId: "r-a", at: 1 },
+      { messageId: "start-b-msg", runId: "r-b", at: 2 },
     ];
     const rA = runRead("r-a", { message: "start-a-msg", limit: { message: "blocked", resetsAt: 9999 } });
     const rAsk = runRead("r-ask", { message: idsOfNeed("p7", "r-a").message });
@@ -137,18 +129,7 @@ suite("single message origin rule and carry-on model resolution", () => {
     assert.equal(broamHeldRunOf(idsOfNeed("p7", "r-a").message), "r-a");
     assert.equal(broamHeldRunOf(idsOfAsked(7).message), null);
 
-    // Carry-on for question 7 resolves to Start A via (7 -> r-a), never to adjacent Start B or rPerson!
-    assert.deepEqual(
-      startModelsForRun(runs, "r-carry", starts, (n) => (n === 7 ? "r-a" : null)),
-      modelsA,
-      "carry-on keeps Start A's models despite intervening Start B and person run",
-    );
-    // Draft question (heldRun === null) or unknown question number never borrows Start B's models!
-    assert.equal(startModelsForRun(runs, "r-carry", starts, () => null), null, "draft carry-on returns null instead of borrowing adjacent Start B");
-    assert.equal(startModelsForRun(runs, "r-carry", starts), null, "missing question resolver returns null instead of borrowing adjacent Start B");
-
-    // Continuation message after an intervening person run still resolves to r-a (Start A, automation), never to rPerson!
-    assert.deepEqual(startModelsForRun(runs, "r-cont", starts), modelsA);
+    // A continuation after a person's run is still automation's, as the run it goes on with was.
     assert.equal(isAutomationRun(runs, "r-cont", starts), true);
     assert.equal(isAutomationRun(runs, "r-carry", starts, (n) => (n === 7 ? "r-a" : null)), true);
   });

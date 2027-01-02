@@ -114,7 +114,6 @@ export type ThreadHold =
       readonly kind: "after-run";
       readonly run: string;
       readonly owed: boolean;
-      readonly canAuto: boolean;
       readonly isLeft: boolean;
       readonly since: Seconds;
       readonly endedMove: number;
@@ -146,12 +145,10 @@ export function holdOf(wait: Wait | null, question: Question | null, seen: Threa
   const { latest, isQueueWaiting } = seen;
   if (isQuestionOwed(question)) {
     const since = wait?.since ?? (Math.floor((question.began ?? latest.began) / 1000) || now);
-    const isMatchingWaiting = wait !== null && wait.state === "waiting" && wait.run === latest.id;
     return {
       kind: "after-run",
       run: latest.id,
       owed: true,
-      canAuto: isMatchingWaiting && !wait.isPersonRun,
       isLeft: false,
       since,
       endedMove: wait?.endedMove ?? 0,
@@ -164,7 +161,6 @@ export function holdOf(wait: Wait | null, question: Question | null, seen: Threa
       kind: "after-run",
       run: wait.run,
       owed: false,
-      canAuto: wait.state === "waiting" && !wait.isPersonRun,
       isLeft: wait.state === "left",
       since: wait.since,
       endedMove: wait.endedMove ?? 0,

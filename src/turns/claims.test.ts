@@ -7,8 +7,7 @@ import { TurnStore } from "../store/turn-store.ts";
 import { Claims } from "./claims.ts";
 import type { Run, RunRead, ThreadRead, ThreadSeen } from "./types.ts";
 
-const POOL = "claude/7d";
-const LOAN = { budget: "checkout", loans: { [POOL]: 0.5 } };
+const LOAN = { budget: "checkout", aside: { slice: null, usd: 0.5, release: null } };
 
 suite("what a run on a loan sets aside", () => {
   let store: TurnStore;
@@ -92,7 +91,7 @@ suite("what a run on a loan sets aside", () => {
   });
 
   test("a run that its share pays for sets nothing aside", () => {
-    claims.make({ workspace: "box", thread: "one", run: "1", after: null }, { budget: "checkout", loans: {} });
+    claims.make({ workspace: "box", thread: "one", run: "1", after: null }, { budget: "checkout", aside: null });
     assert.deepEqual(live(), []);
   });
 

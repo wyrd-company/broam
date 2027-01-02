@@ -1,7 +1,7 @@
 import { budgetFor, inOrder, productOf } from "../budgets/division.ts";
 import type { Estimate } from "../budgets/estimates.ts";
 import { tenth } from "../budgets/tenths.ts";
-import { budgetName, gateOf, leftForStart, type Stands } from "../decisions/decisions.ts";
+import { budgetName, budgetOfPath, gateOf, leftForStart, type Stands } from "../decisions/decisions.ts";
 import type { BudgetId, BudgetList, BudgetRef, BudgetRoom, Epic, Label, ThreadId } from "../interface/v0-2/http-api.generated.ts";
 import { purposeBy } from "../labels/labels.ts";
 import { poolRefOf } from "./overrides.ts";
@@ -25,13 +25,13 @@ export function budgetList(standing: Stands, now: Seconds, thread: { readonly th
       pools: weekly.map((pool): BudgetRoom => {
         const { share, shown } = pool.slices.get(id)!;
         const { state, reasons, reopens } = gateOf(standing, id, pool.id);
-        const { left, borrows } = leftForStart(pool, standing, id);
+        const { left, borrows } = leftForStart(pool, standing, budgetOfPath(standing.combined, id));
         return {
           pool: poolRefOf(pool.limit),
           "resets-at": timeOrNull(pool.resetsAt),
           share,
           used: shown.used,
-          left: state === "closed" ? 0 : pool.used === null ? null : tenth(left),
+          left: state === "closed" ? 0 : pool.used === null || left === Infinity ? null : tenth(left),
           borrows,
           state,
           reasons,

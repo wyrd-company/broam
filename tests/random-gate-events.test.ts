@@ -4,29 +4,27 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { suite, test } from "node:test";
 
-import type { Budgets } from "../src/budgets/budgets.ts";
-import { inOrder, UNASSIGNED, withShare } from "../src/budgets/division.ts";
-import { gateOf } from "../src/decisions/decisions.ts";
-import { asTimePasses, Standings, type GoingClaim } from "../src/decisions/standing.ts";
+import { UNASSIGNED, withShare } from "../src/budgets/division.ts";
+import { budgetGate, guardOf } from "../src/decisions/decisions.ts";
+import type { GoingClaim } from "../src/decisions/standing.ts";
 import { GateEvents } from "../src/events/gates.ts";
-import { isKnownEvent } from "../src/interface/v0-2/gate-events.ts";
-import type { AdmittedStart, BudgetId, GateList, GateState, PoolId, StartAnswer, TurnAnswer } from "../src/interface/v0-2/http-api.generated.ts";
-import { History, type Labels } from "../src/labels/labels.ts";
-import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
+import { isKnownEvent } from "../src/interface/gate-events.ts";
+import type { GateState } from "../src/interface/http-api.generated.ts";
+import type { AdmittedStart, GateList, StartAnswer, TurnAnswer } from "../src/interface/v0-2/http-api.generated.ts";
+import { DAY, HOUR, INTERVAL, intervalAt, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
-import { Store } from "../src/store/store.ts";
 import { TurnStore } from "../src/store/turn-store.ts";
-import { assertGateEvent } from "./definition-v0-2.ts";
+import { assertGateEvent } from "./definition.ts";
 import { Serving } from "./serving.ts";
 import { NatsStandIn } from "./stand-ins/nats.ts";
-import { CLAUDE, divided, done, limit, poolOf } from "./standing.ts";
+import { claim, CLAUDE, divided, done, limit, poolOf, standing } from "./standing.ts";
 import { MONDAY } from "./told.ts";
 import { until } from "./until.ts";
 
 const SEQUENCES = Number(process.env["SEQUENCES"] ?? 8);
 const CODEX = limit("codex", "7d");
 const CLAUDE_POOL = "claude/7d";
-const CODEX_POOL = "codex/7d";
+const [A, B] = ["bdg_01K0AAAAAAAAAAAAAAAAAAAAAA", "bdg_01K0BBBBBBBBBBBBBBBBBBBBBB"];
 const SILENT_LOG = { good: () => undefined, bad: () => undefined, plain: () => undefined };
 
 function mulberry32(seed: number): () => number {
@@ -42,7 +40,7 @@ function mulberry32(seed: number): () => number {
 /**
  * Independent consumer oracle: starts with every gate open (the default before any event), replays `nats.stream` from
  * sequence 1, checks every message's schema/headers/dedup/ID-immutability, and verifies the consumer ends at the exact
- * true state of every `(budget, pool)`.
+ * true state of the gate of every budget and the guard of every limit.
  */
 function assertConsumerMatchesTruth(
   nats: NatsStandIn,
@@ -71,9 +69,10 @@ function assertConsumerMatchesTruth(
     assertGateEvent(msg.event);
     assert.doesNotMatch(msg.body, /SECRET|Ana Lee|issuer|subject/iu);
     if (msg.event.type === "broam.gate.removed") {
-      consumer.delete(`${msg.event.budget}\n${msg.event.pool}`);
+      consumer.delete(msg.event.budget);
     } else if ("gate" in msg.event) {
-      consumer.set(`${msg.event.gate.budget}\n${msg.event.gate.pool}`, msg.event.gate.state);
+      const { gate } = msg.event;
+      consumer.set(gate.kind === "budget" ? gate.budget : gate.pool, gate.state);
     }
   }
   for (const [key, expected] of truth) {
@@ -92,158 +91,76 @@ async function playCoreSequence(seed: number): Promise<void> {
   const nats = new NatsStandIn();
 
   let now: Seconds = MONDAY + 3 * DAY;
-  let claudeReset: Seconds = MONDAY + WEEK;
-  let codexReset: Seconds = MONDAY + WEEK;
-  let shares: Record<string, number> = { a: 40, b: 30 };
-  let hasB = true;
-  let hasCodex = true;
-  let reserve = 10;
-  let claudeBy = { a: 15, b: 10, none: 5 };
-  let claudeOutside = 0;
-  let codexBy = { a: 10, b: 10, none: 5 };
-  let codexOutside = 0;
+  let resetsAt: Seconds = MONDAY + WEEK;
+  let shares = { [A]: 40, [B]: 30 };
+  let [hasB, hasCodex, reserve, lends] = [true, true, 10, false];
+  /** What each budget used of both weeks, in percent, and how much of Claude's is used when others used some too. */
+  let used: Record<string, number> = { [A]: 15, [B]: 10, none: 5 };
+  let onClaude: number | null = null;
   let claims: GoingClaim[] = [];
-  const makeDivision = (keeps: ReadonlySet<string>) => {
-    const raw = hasB ? shares : { a: shares["a"]! };
-    const next = done(withShare(divided(raw), { kind: "reserve" }, null, reserve));
-    return { ...next, keeps };
-  };
-  let division = makeDivision(new Set(["a", "b", UNASSIGNED]));
-
-  const buildPools = () => {
-    const mk = (lim: typeof CLAUDE, by: Record<string, number>, outside: number, resetsAt: Seconds) => {
-      const sum = Object.values(by).reduce((t, v) => t + v, 0);
-      const total = Math.min(100, sum + outside);
-      const resetsIn = Math.max(HOUR, resetsAt - now);
-      const p = poolOf(lim, { by, used: total, resetsIn });
-      // Align present period times to current `now` and `resetsAt`.
-      return {
-        ...p,
-        state: {
-          ...p.state!,
-          readAt: now,
-          present: {
-            ...p.state!.present!,
-            start: resetsAt - WEEK,
-            resetsAt,
-            from: resetsAt - WEEK,
-            to: now,
-          },
-        },
-      };
-    };
-    return [
-      mk(CLAUDE, claudeBy, claudeOutside, claudeReset),
-      ...(hasCodex ? [mk(CODEX, codexBy, codexOutside, codexReset)] : []),
-    ];
+  const division = () => done(withShare(divided(hasB ? shares : { [A]: shares[A]! }, {}, lends ? [UNASSIGNED] : [A, B, UNASSIGNED]), { kind: "reserve" }, null, reserve));
+  const currentStands = () => {
+    const by = Object.fromEntries(Object.entries(used).map(([id, percent]) => [id === B && !hasB ? "none" : id, percent]));
+    if (!hasB) by["none"] = used["none"]! + used[B]!;
+    const pools = [{ ...poolOf(CLAUDE, { by, ...(onClaude === null ? {} : { used: onClaude }), resetsIn: resetsAt - MONDAY }) }, ...(hasCodex ? [poolOf(CODEX, { by, resetsIn: resetsAt - MONDAY })] : [])];
+    const stands = standing(division(), pools, { claims, borrower: A });
+    return { ...stands, now };
   };
 
-  let store = new Store(dir);
   let turnStore = new TurnStore(dir);
-  const makeStandings = (): Standings => new Standings({
-    pools: { get latest() { return { at: now, through: now, pools: buildPools(), models: [], accountsLeftOut: [], unread: [] }; } },
-    budgets: { now: () => ({ division, covers: new Map() }), limitedSince: () => 0 } as unknown as Budgets,
-    labels: { history: () => new History(["a", "b"].map((owner) => ({ kind: "said", workspace: "box", thread: owner, part: "owner", value: owner, at: 0 }))) } as unknown as Labels,
-    store,
-    whoseOf: () => ({ session }) => ({ workspace: "box", thread: session }),
-    going: () => ({ held: [], claims }),
-    corrections: [],
-    clock: () => now,
-  });
-  let standings = makeStandings();
-  const currentStands = () => asTimePasses({ ...standings.now, claims }, now);
-  let events = new GateEvents({ store: turnStore, sink: nats, standing: currentStands, notices: () => [], now: () => now, log: SILENT_LOG, url: "nats://rand", retryMs: 5 });
-
+  const make = (): GateEvents => new GateEvents({ store: turnStore, sink: nats, standing: currentStands, notices: () => [], now: () => now, log: SILENT_LOG, url: "nats://rand", retryMs: 5 });
+  let events = make();
   const restart = async (): Promise<void> => {
     await events.stop();
     turnStore.close();
-    store.close();
-    store = new Store(dir);
     turnStore = new TurnStore(dir);
-    standings = makeStandings();
-    events = new GateEvents({ store: turnStore, sink: nats, standing: currentStands, notices: () => [], now: () => now, log: SILENT_LOG, url: "nats://rand", retryMs: 5 });
+    events = make();
     events.start();
   };
 
-  const expectedGates = new Map<string, GateState>();
+  const truth = new Map<string, GateState>();
   const syncTruth = (): Map<string, GateState> => {
     const stands = currentStands();
-    const budgets = new Set(inOrder(stands.division));
-    for (const key of [...expectedGates.keys()]) {
-      const [budget] = key.split("\n") as [BudgetId, PoolId];
-      if (!budgets.has(budget)) expectedGates.delete(key);
-    }
-    for (const pool of [...stands.pools.values()].filter(({ kind }) => kind === "weekly").map(({ id }) => id)) {
-      for (const budget of budgets) {
-        expectedGates.set(`${budget}\n${pool}`, gateOf(stands, budget, pool).state);
-      }
-    }
-    return expectedGates;
+    if (!hasB) truth.delete(B);
+    for (const id of stands.combined.budgets.keys()) truth.set(id, budgetGate(stands, id).state);
+    // The guard of a limit that is away stays as it was.
+    for (const pool of stands.pools.values()) truth.set(pool.id, guardOf(stands, pool).state);
+    return truth;
   };
 
   try {
-    standings.refresh();
     events.start();
     await until(() => nats.readyCount >= 1);
 
     // Track whether each state (including removed) was visited across the play so we prove real coverage.
-    const seenStates = new Set<GateState | "removed">();
+    const seenStates = new Set<string>();
 
     for (let step = 0; step < 80; step++) {
       now += 60;
       const roll = rand();
 
-      if (roll < 0.22) {
-        // Drive usage & outside to open, narrow (inside or past hysteresis band), or close gates.
-        const mode = pick(["open", "narrow-band", "narrow-high", "close-a", "close-b", "reserve-full"] as const);
-        const onClaude = rand() < 0.65;
-        const setPool = (by: { a: number; b: number; none: number }, out: number): void => {
-          if (onClaude) {
-            claudeBy = by;
-            claudeOutside = out;
-          } else {
-            codexBy = by;
-            codexOutside = out;
-          }
-        };
-        if (mode === "open") setPool({ a: 10, b: 10, none: 5 }, 0);
-        else if (mode === "narrow-band") setPool({ a: 30, b: 18, none: 5 }, 5.5);
-        else if (mode === "narrow-high") setPool({ a: 30, b: 18, none: 5 }, 10);
-        else if (mode === "close-a") setPool({ a: shares["a"]! + 1, b: 12, none: 5 }, 0);
-        else if (mode === "close-b") setPool({ a: 12, b: shares["b"]! + 1, none: 5 }, 0);
-        else setPool({ a: 25, b: 25, none: 10 }, 40 - reserve);
-        standings.refresh();
-        events.sync();
-      } else if (roll < 0.34) {
-        // Remove budget b or undo its removal (including while Codex pool is absent!).
+      if (roll < 0.3) {
+        // Budgets open, come close to their shares and use them up, and so do all of them together and Claude's week.
+        onClaude = null;
+        const close = { [A]: shares[A]! * 0.95, [B]: 15 };
+        const mode = pick(["open", "narrow", "close-a", "close-b", "guard-narrow", "guard-close"] as const);
+        if (mode === "open") used = { [A]: 10, [B]: 10, none: 5 };
+        else if (mode === "narrow") used = { ...close, none: 91 - reserve - close[A]! - 15 - (rand() < 0.5 ? 2 : 0) };
+        else if (mode === "close-a") used = { [A]: shares[A]! + 1, [B]: 12, none: 5 };
+        else if (mode === "close-b") used = { [A]: 12, [B]: shares[B]! + 1, none: 5 };
+        else onClaude = mode === "guard-narrow" ? 97 - reserve : 100 - reserve;
+      } else if (roll < 0.4) {
+        // A budget goes and comes back, also while a limit is away.
         if (rand() < 0.35) hasCodex = !hasCodex;
-        else {
-          hasB = !hasB;
-          if (!hasB) seenStates.add("removed");
-          division = makeDivision(division.keeps);
-        }
-        standings.refresh();
-        events.sync();
-      } else if (roll < 0.46) {
-        // Toggle lending / add or remove a loan claim between refreshes.
-        const lends = rand() < 0.5;
-        division = makeDivision(lends ? new Set([UNASSIGNED]) : new Set(["a", "b", UNASSIGNED]));
-        if (lends && claims.length === 0) {
-          claims = [{ workspace: "box", thread: `t-${step}`, run: `r-${step}`, after: null, at: now, endedAt: null, budget: "a", parts: { [CLAUDE_POOL]: 1.5 }, isRunning: true }];
-        } else {
-          claims = [];
-        }
-        standings.refresh();
-        events.sync();
+        else hasB = !hasB;
+        if (!hasB) seenStates.add("removed");
+      } else if (roll < 0.48) {
+        // What runs set aside fills a budget, and what others lend opens it again.
+        lends = rand() < 0.5;
+        claims = claims.length > 0 ? [] : [claim(A, pick([5, 60]))];
       } else if (roll < 0.56) {
-        // Change shares or reserve.
-        const shareA = pick([20, 30, 40, 45]);
-        const shareB = pick([20, 30]);
+        shares = { [A]: pick([20, 30, 40, 45]), [B]: pick([20, 30]) };
         reserve = pick([5, 10, 15]);
-        shares = { a: shareA, b: shareB };
-        division = makeDivision(division.keeps);
-        standings.refresh();
-        events.sync();
       } else if (roll < 0.68) {
         // NATS goes away or comes back.
         nats.isSilent = !nats.isSilent;
@@ -253,34 +170,25 @@ async function playCoreSequence(seed: number): Promise<void> {
         if (rand() < 0.4) {
           nats.onPublish = () => {
             nats.onPublish = null;
-            claudeBy = { a: shares["a"]! + 1, b: 10, none: 5 };
-            claudeOutside = 0;
-            standings.refresh();
+            used = { [A]: shares[A]! + 1, [B]: 10, none: 5 };
             events.sync();
           };
         }
       } else if (roll < 0.89) {
-        // Weekly reset without a pass (asTimePasses opens gates immediately!), then new week begins.
-        now = claudeReset + 5;
-        events.sync();
-        // Start next week cleanly, and go on once a day of it was measured, because no gate narrows before that.
-        claudeReset = now + WEEK;
-        codexReset = now + WEEK;
-        now += DAY;
-        claudeBy = { a: 5, b: 5, none: 2 };
-        claudeOutside = 0;
-        codexBy = { a: 5, b: 5, none: 2 };
-        codexOutside = 0;
+        // The weeks reset, and everything that was used ages out.
+        now = resetsAt + 5;
+        resetsAt += WEEK;
+        used = { [A]: 5, [B]: 5, none: 2 };
+        onClaude = null;
         claims = [];
-        standings.refresh();
-        events.sync();
       } else {
         // Restart Broam right in the middle of silence, lost acks, or narrowed hysteresis!
         await restart();
       }
+      events.sync();
 
-      // Bounded storage invariant: at most 1 row per (budget × pool), NEVER piles up!
-      assert.ok(turnStore.gateStates().length <= 6, `gate_state rows must stay bounded (got ${turnStore.gateStates().length})`);
+      // Bounded storage invariant: one row for each budget and each limit, however often they change
+      assert.ok(turnStore.gateStates().length <= 5, `gate_state rows must stay bounded (got ${turnStore.gateStates().length})`);
       for (const state of syncTruth().values()) seenStates.add(state);
 
       // Periodically verify convergence when NATS is healthy.
@@ -304,7 +212,6 @@ async function playCoreSequence(seed: number): Promise<void> {
   } finally {
     await events.stop();
     turnStore.close();
-    store.close();
     rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -350,31 +257,52 @@ async function playLiveSequence(seed: number): Promise<void> {
     }
     srv.clock.now = half;
     await srv.broam.look();
+    await srv.learn();
     await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread"].length === 0));
 
-    let sfShare = 40;
-    let currentUsed = 53;
+    let share = 40;
+    let used = { "t-sf": 30, "t-bill": 18, "t-un": 5 };
+    const all = (): number => Object.values(used).reduce((sum, one) => sum + one, 0);
+    /** Has threads work until they have used so much of the week. */
+    const spend = async (wanted: Partial<typeof used>): Promise<void> => {
+      const start = intervalAt(srv.clock.now);
+      for (const [thread, percent] of Object.entries(wanted)) srv.xolotl.log.push({ at: start + 10, client: "agents/build-box", provider: "claude", session: sessionDigest("claude-code", thread), model: "claude-opus-5-6", price: (percent - used[thread as keyof typeof used]) * 10 });
+      used = { ...used, ...wanted };
+      srv.xolotl.reads.push({ at: start + INTERVAL - MINUTE, provider: "claude", windows: [{ name: "7d", used: Math.round(all() * 10) / 10, resetsAt, length: WEEK }] });
+      srv.clock.now = start + INTERVAL;
+      await srv.broam.look();
+    };
+
+    const resetWeek = async (): Promise<void> => {
+      // The week resets without a pass. A week and an hour later everything that was used has aged out.
+      srv.clock.now = resetsAt + 10;
+      srv.broam.checkGates();
+      srv.clock.now = resetsAt + WEEK + HOUR;
+      resetsAt += 2 * WEEK;
+      used = { "t-sf": 0, "t-bill": 0, "t-un": 0 };
+      if (activeAuto !== null) {
+        const t = srv.box.threads.get(activeAuto.thread);
+        if (t !== undefined) {
+          srv.box.setThread({ ...t, runs: t.runs!.map((r) => (r.id === activeAuto!.run ? { ...r, status: "completed" as const, endedAt: srv.clock.now } : r)) });
+        }
+        activeAuto = null;
+      }
+      srv.xolotl.reads.push({ at: srv.clock.now + 10, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt, length: WEEK }] });
+      srv.clock.now += INTERVAL;
+      await srv.broam.look();
+    };
 
     for (let step = 0; step < 30; step++) {
       const roll = rand();
       if (roll < 0.2) {
-        // Flip between narrowed (reading jump with outside use), closed (share drop), and open!
+        // Storefront comes close to its share while all together come close to the reserve, uses it up, or gets a larger one.
         const action = pick(["narrow", "close", "open"] as const);
-        if (action === "narrow") {
-          if (sfShare < 40) {
-            sfShare = 40;
-            await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: sfShare }] });
-          }
-          srv.clock.now += INTERVAL;
-          currentUsed = Math.max(currentUsed, 68);
-          srv.xolotl.reads.push({ at: srv.clock.now - MINUTE, provider: "claude", windows: [{ name: "7d", used: currentUsed, resetsAt, length: WEEK }] });
-          await srv.broam.look();
-        } else if (action === "close") {
-          sfShare = 30;
-          await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: sfShare }] });
+        if (action === "open") {
+          share = Math.min(60, share + 10);
+          await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share }] });
         } else {
-          sfShare = 45;
-          await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: sfShare }] });
+          const sf = Math.max(used["t-sf"], action === "narrow" ? share * 0.95 : share + 0.5);
+          await spend({ "t-sf": sf, "t-un": Math.max(used["t-un"], action === "narrow" ? 81 - sf - used["t-bill"] : 0) });
         }
       } else if (roll < 0.42) {
         // Test narrowed single-place invariant against live Service, with intervening person turns between admission and begin!
@@ -497,31 +425,20 @@ async function playLiveSequence(seed: number): Promise<void> {
           }
         }
       } else {
-        // Advance past weekly reset without a pass, checkGates, then start fresh readings in new week.
-        srv.clock.now = resetsAt + 10;
-        srv.broam.checkGates();
-        resetsAt = srv.clock.now + WEEK;
-        currentUsed = 0;
-        if (activeAuto !== null) {
-          const t = srv.box.threads.get(activeAuto.thread);
-          if (t !== undefined) {
-            srv.box.setThread({ ...t, runs: t.runs!.map((r) => (r.id === activeAuto!.run ? { ...r, status: "completed" as const, endedAt: srv.clock.now } : r)) });
-          }
-          activeAuto = null;
-        }
-        srv.xolotl.reads.push({ at: srv.clock.now + 10, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt, length: WEEK }] });
-        srv.clock.now += INTERVAL;
-        await srv.broam.look();
+        await resetWeek();
       }
     }
 
     // Bring NATS healthy, restart once more, and prove consumer matches GET /v1/gates for EVERY live gate AND has zero removed gates!
     nats.isSilent = false;
     nats.loseAck = false;
+    // While the week itself is closed, 0.2 shows every budget as closed on it, which events say of the week alone.
+    if (all() >= 90) await resetWeek();
     await srv.restart();
     const truth = new Map<string, GateState>();
     const apiGates = await srv.automation<GateList>("GET", "/v1/gates");
-    for (const g of apiGates.gates) truth.set(`${g.budget}\n${g.pool}`, g.state);
+    for (const gate of apiGates.gates) truth.set(gate.budget === "unassigned" ? "bdg_unassigned" : srv.budgetId(gate.budget), gate.state);
+    truth.set(CLAUDE_POOL, all() >= 85 ? "narrowed" : "open");
     await until(() => {
       const state = nats.consumerState();
       return (

@@ -1,12 +1,15 @@
-import { leavesUnused, NEARLY } from "../budgets/payments.ts";
-import { roomIn, type Stands } from "../decisions/decisions.ts";
-import type { ReadyEvent } from "../interface/v0-2/gate-events.generated.ts";
+import { NEARLY } from "../budgets/payments.ts";
+import { Stand } from "../decisions/combined.ts";
+import { roomOf, type Stands } from "../decisions/decisions.ts";
+import type { BudgetId } from "../interface/http-api.generated.ts";
+import type { ReadyEvent } from "../interface/gate-events.generated.ts";
 import type { KnownProvider, Owner, PoolId, ReadyItemId, ReadyWork } from "../interface/v0-2/http-api.generated.ts";
 import { HOUR, poolId, type Seconds } from "../pools/types.ts";
 import type { Launch } from "../starts/types.ts";
+import { UNASSIGNED_BUDGET } from "../store/budget-tables.ts";
 import { READY, READY_ORDER, type Store } from "../store/store.ts";
 import type { StoredRelease, TurnStore } from "../store/turn-store.ts";
-import { IDLE, isReleasedTo, openReleases, type OpenRelease, type ReleasedTo } from "./releases.ts";
+import { byBudget, IDLE, isReleasedTo, openReleases, type OpenRelease, type ReleasedTo } from "./releases.ts";
 
 /** What a person marked, as it is set. */
 export interface ReadyMark {
@@ -45,9 +48,9 @@ export function readyItems(store: Pick<Store, "settings" | "workflows" | "worksp
   }).sort((one, other) => placeOf(one.id) - placeOf(other.id));
 }
 
-/** What a release gives at most, in percent of the pool, and what has to be left over before a series of them begins. */
+/** What a release gives of combined capacity at most, in percent of it, and what has to be left above the reserve before a series of them begins. One of a week's windfall gives all that there is of that. */
 const PART = 2;
-/** Less than what a page shows is not given. */
+/** Less than this is not given, in percent of combined capacity. */
 const LEAST = 0.1;
 /** How soon after a release that nobody picked up an item gets another. */
 export const RETRY = HOUR;
@@ -64,7 +67,8 @@ export const isDone = (releases: readonly StoredRelease[], item: ReadyItemId): b
 export interface Working {
   readonly workspace: string;
   readonly lineage: readonly string[];
-  readonly owner: Owner | null;
+  /** The budget that it counts in. */
+  readonly owner: BudgetId | null;
   readonly isRunning: boolean;
   /** Whether its workspace does not answer, so that this is only what was seen last. */
   readonly isSilent: boolean;
@@ -95,6 +99,9 @@ export interface Parts {
   readonly now: () => Seconds;
 }
 
+/** The week that a release is for, or an empty text for one of combined capacity. */
+const placeOf = (limit: StoredRelease["limit"]): PoolId | "" => (limit === null ? "" : poolId(limit));
+
 /** The ID of the event that has a release begun. */
 const noticeId = ({ id }: Pick<StoredRelease, "id">): string => `ready:${id}`;
 
@@ -105,21 +112,26 @@ function launchOf({ id, work }: Pick<ReadyItem, "id" | "work">, releases: readon
   return { launch: `launch-${id}-${launchNumber}`, launchNumber };
 }
 
-/** Gives ready work what a pool would leave over, a part at a time, and has it begin once. */
+/** Gives ready work what would be left over, of combined capacity a part at a time and of a week all that would expire, and has it begin once. */
 export class Ready {
   readonly #parts: Parts;
   constructor(parts: Parts) {
     this.#parts = parts;
   }
 
-  /** Every release that is kept, for what is counted and shown. */
+  /** Every release that is kept, for what is counted and shown, with the providers that its work may use now. */
   releases(): StoredRelease[] {
-    return this.#parts.store.releases();
+    const releases = this.#parts.store.releases();
+    if (releases.length === 0) return releases;
+    const providers = new Map(this.#parts.items().map((item) => [item.id, item.providers]));
+    return releases.map((one) => (providers.get(one.item) == null ? one : { ...one, providers: providers.get(one.item)! }));
   }
 
-  /** The releases that are open on the present periods. */
-  open({ pools, released, division }: Pick<Stands, "pools" | "released" | "division">): OpenRelease[] {
-    return openReleases(this.releases(), pools, released, this.#parts.now(), division.finished);
+  /** The releases that are open now. */
+  open(stands: Pick<Stands, "pools" | "released" | "combined">, releases: readonly StoredRelease[] = this.releases()): OpenRelease[] {
+    const { pools, released, combined: { budgets, paths } } = stands;
+    const weeks = new Map([...pools].flatMap(([id, { beganAt, resetsAt }]) => (beganAt === null || resetsAt === null ? [] : [[id, beganAt] as const])));
+    return openReleases(byBudget(releases, paths), released, this.#parts.now(), { weeks, isActive: (id) => budgets.has(id) });
   }
 
   /** Ends releases and makes others, as what is known now says. Gives whether it did. It is called whenever that can have changed. */
@@ -130,7 +142,7 @@ export class Ready {
     const all = working();
     if (all === null) return false;
     return store.transaction(() => {
-      const going = new Set(store.releases().flatMap(({ endedAt, limit }) => (endedAt === null ? [poolId(limit)] : [])));
+      const going = new Set(store.releases().flatMap(({ endedAt, limit }) => (endedAt === null ? [placeOf(limit)] : [])));
       const hasEnded = this.#follow(all);
       return this.#release(items, all, going) || hasEnded;
     });
@@ -139,18 +151,18 @@ export class Ready {
   /** Writes down what became of each open release and of each workflow that was launched. */
   #follow(all: readonly Working[]): boolean {
     const { store, standing, now: clock } = this.#parts;
-    const [now, { pools, released, division }, releases] = [clock(), standing(), store.releases()];
+    const [now, stands, releases] = [clock(), standing(), store.releases()];
     let hasEnded = false;
     for (const one of releases) {
       const isLast = releases.findLast(({ item }) => item === one.item) === one;
       if (one.endedAt !== null && (one.isDone || !isLast || (one.work.kind === "owner" && one.hasBegun))) continue;
-      const own = all.filter((worker) => isReleasedTo(one.to, worker));
+      const own = all.filter((worker) => isReleasedTo(this.#named(one.to, stands), worker));
       const isRunning = own.some((worker) => worker.isRunning);
       const hasBegun = one.hasBegun || store.startsByLaunch(one.launch).some(({ runId }) => runId !== null);
       const idleSince = isRunning ? null : (one.idleSince ?? now);
       const isIdle = idleSince !== null && now >= idleSince + IDLE;
       // Without a run for too long, spent, or its week or its epic is over.
-      const isOver = openReleases([{ ...one, idleSince }], pools, released, now, division.finished).length === 0;
+      const isOver = this.open(stands, [{ ...one, idleSince }]).length === 0;
       const next: StoredRelease = { ...one, hasRun: one.hasRun || (isRunning && one.endedAt === null), idleSince, hasBegun, endedAt: one.endedAt ?? (isOver ? now : null), isDone: one.work.kind === "workflow" && hasBegun && isIdle && own.length === 0 };
       if (JSON.stringify(next) !== JSON.stringify(one)) store.followRelease(next);
       hasEnded ||= next.endedAt !== one.endedAt || next.isDone !== one.isDone;
@@ -160,8 +172,10 @@ export class Ready {
 
   /** Who has an item's work, by what was launched of it. */
   #toOf({ id, work }: Pick<ReadyItem, "id" | "work">, releases = this.releases()): ReleasedTo {
-    return work.kind === "owner" ? { owner: work.owner } : (releases.findLast(({ item }) => item === id)?.to ?? { roots: [] });
+    return this.#named(work.kind === "owner" ? { owner: work.owner } : (releases.findLast(({ item }) => item === id)?.to ?? { roots: [] }), this.#parts.standing());
   }
+  /** The same with the budget by its ID, which a path of 0.2 leads to. */
+  #named = (to: ReleasedTo, { combined: { paths } }: Pick<Stands, "combined">): ReleasedTo => byBudget([{ to }], paths)[0]!.to;
 
   /**
    * What each item waits for that is not launched: the workspace that does not answer in which it was last seen to run or
@@ -190,30 +204,37 @@ export class Ready {
   }
 
   /**
-   * Gives the items in their order a part of what each pool would leave over, until its forecast with that lands on its
-   * reserve. That begins only when more than a part would be left over. `going` are the pools on which it had begun.
+   * Gives the items in their order what would be left over: the windfall of each week that has one, and a part of combined
+   * capacity as long as more than a part is left above the reserve. `going` has where it had begun, and there it goes on
+   * until nothing is left.
    */
-  #release(items: readonly ReadyItem[], all: readonly Working[], going: ReadonlySet<PoolId>): boolean {
+  #release(items: readonly ReadyItem[], all: readonly Working[], going: ReadonlySet<PoolId | "">): boolean {
     const { store, standing, canLaunch, isPresent, now: clock } = this.#parts;
     const [now, stands] = [clock(), standing()];
-    // What was used while Broam was stopped, or while Xolotl does not answer, is in no forecast.
-    if (!stands.isLimited || !isPresent()) return false;
+    const { combined, pools, claims } = stands;
+    const { capacity, reserve, used } = combined;
+    // What was used while Broam was stopped, or while Xolotl does not answer, is in none of this.
+    if (!stands.isLimited || !isPresent() || capacity === null) return false;
+    const part = (PART / 100) * capacity;
+    const live = new Stand(combined, claims);
+    const set = [...combined.budgets.keys()].reduce((sum, id) => sum + live.liveOf(id), 0);
+    const sources = [
+      ...[...combined.windfalls].flatMap(([id, { expiring, refill }]) => (pools.get(id)?.resetsAt == null ? [] : [{ pool: pools.get(id)!, over: expiring + refill, begins: NEARLY, most: Infinity }])),
+      { pool: null, over: capacity * (1 - reserve / 100) - used - set, begins: part, most: part },
+    ];
     let hasReleased = false;
-    for (const stand of stands.pools.values()) {
-      const { id: pool, limit, kind, resetsAt } = stand;
-      const over = leavesUnused(stand);
-      if (kind !== "weekly" || resetsAt === null || over === null) continue;
-      if (over <= PART + NEARLY && stand.expectedReset?.state !== "due" && !going.has(pool)) continue;
-      let room = over - this.open(stands).reduce((sum, one) => (one.pool === pool ? sum + one.left : sum), 0);
+    for (const { pool, over, begins, most } of sources) {
+      if (over <= begins + NEARLY && !going.has(pool?.id ?? "")) continue;
+      let room = this.open(stands).reduce((left, one) => (one.pool === (pool?.id ?? null) ? left - one.left : left), over);
       for (const { id: item, work, owner, providers } of items) {
-        if (room < LEAST) break;
+        if (room < (LEAST / 100) * capacity) break;
         const releases = store.releases();
         const own = releases.filter((one) => one.item === item);
-        if (owner === null || isDone(own, item) || retryAt(own, item, now) !== null || !(providers?.includes(limit.provider) ?? true) || own.some((one) => one.endedAt === null && poolId(one.limit) === pool)) continue;
+        if (owner === null || isDone(own, item) || retryAt(own, item, now) !== null || (pool !== null && !(providers?.includes(pool.limit.provider) ?? true)) || own.some((one) => one.endedAt === null && placeOf(one.limit) === (pool?.id ?? ""))) continue;
         const isWorking = all.some((worker) => isReleasedTo(this.#toOf({ id: item, work }, own), worker));
         if (!isWorking && !canLaunch()) continue;
-        const amount = Math.min(PART, room);
-        store.addRelease({ item, work, limit, amount, at: now, idleSince: now, ...launchOf({ id: item, work }, own), launches: !isWorking });
+        const amount = Math.min(most, room);
+        store.addRelease({ item, work, limit: pool?.limit ?? null, amount, at: now, idleSince: now, ...launchOf({ id: item, work }, own), launches: !isWorking });
         room -= amount;
         hasReleased = true;
       }
@@ -229,19 +250,20 @@ export class Ready {
     const item = this.#parts.items().find((one) => one.id === last.item);
     if (item === undefined || item.owner === null) return null;
     const { work, owner, providers } = item;
-    return { id, owner, providers, workflow: work.kind === "workflow" ? { workspace: work.workspace, name: work.workflow } : null, openPools: roomIn(stands, stands.releases.filter((one) => one.item === item.id)) };
+    return { id, owner, providers, workflow: work.kind === "workflow" ? { workspace: work.workspace, name: work.workflow } : null, open: stands.releases.filter((one) => one.item === item.id && roomOf(stands, one) > NEARLY) };
   }
 
   /** What the workspaces are to begin. Nothing is, until it is known what runs already, which can have changed while Broam was stopped. */
   notices(): ReadyEvent[] {
     const releases = this.releases();
     if (releases.every(({ endedAt, launches }) => endedAt !== null || !launches) || !this.#parts.isCurrent() || this.#parts.working() === null) return [];
+    const { combined: { paths, budgets } } = this.#parts.standing();
     const [items, open] = [new Map(this.#parts.items().map((one) => [one.id, one])), new Set(this.open(this.#parts.standing()).map(({ id }) => id))];
     return releases.flatMap(({ id, item, at, launch, launches, hasBegun }): ReadyEvent[] => {
       const found = items.get(item);
       if (!open.has(id) || !launches || hasBegun || found === undefined || found.owner === null) return [];
       const { work, owner, workspace } = found;
-      return [{ id: noticeId({ id }), type: "broam.ready.released", at: new Date(at * 1000).toISOString().replace(".000Z", "Z"), "launch-id": launch, owner, item: work.kind === "owner" ? { kind: "owner" } : { kind: "workflow", workflow: work.workflow, workspace: workspace! } }];
+      return [{ id: noticeId({ id }), type: "broam.ready.released", at: new Date(at * 1000).toISOString().replace(".000Z", "Z"), "launch-id": launch, owner, budget: budgets.has(paths.get(owner) ?? owner) ? (paths.get(owner) ?? owner) : UNASSIGNED_BUDGET, item: work.kind === "owner" ? { kind: "owner" } : { kind: "workflow", workflow: work.workflow, workspace: workspace! } }];
     });
   }
 }

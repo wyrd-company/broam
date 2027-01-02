@@ -2,11 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { asXolotl, running, workedOut } from "../../tests/running.ts";
-import { CLAUDE, limit } from "../../tests/standing.ts";
+import { CLAUDE } from "../../tests/standing.ts";
 import { MONDAY, told, used } from "../../tests/told.ts";
-import { wired } from "../../tests/wired.ts";
-import { withNewBudget } from "../budgets/budgets.ts";
-import { EXPECTED_RESET, Store } from "../store/store.ts";
+import { EXPECTED_RESET } from "../store/store.ts";
 import { afterReadings, expectation, type Announcement } from "./expected-resets.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Reading } from "./types.ts";
 
@@ -53,41 +51,3 @@ for (const delay of [-3 * DAY, -2 * DAY, -5 * HOUR, 0, 40 * MINUTE, 70 * MINUTE,
     control.store.close();
   });
 }
-
-test("a late pass credits Fable's lender only until readings show the whole week ended", async () => {
-  const fable = limit("claude", "7d-fable");
-  const entered = MONDAY + 4 * DAY;
-  const reset = entered + INTERVAL;
-  const to = reset + 2 * INTERVAL;
-  const model = "claude-fable-5-2";
-  const work = (at: number) => {
-    if (at === entered - 2 * INTERVAL) return [used("a", 400, { model }), used("b", 300, { model })];
-    if (at === entered || at === reset + INTERVAL) return [used("a", 50, { model })];
-    return [];
-  };
-  const story = { from: MONDAY, to, work };
-  let now = MONDAY;
-  const source = asXolotl(new Map([[CLAUDE, told({ ...story, weeks: [{ start: MONDAY }, { start: reset }] })], [fable, told({ ...story, weeks: [{ start: MONDAY }] })]]), () => now);
-  const store = new Store(null);
-  try {
-    const { changes, budgets, labels, pools } = wired(store, source, () => now);
-    store.join({ workspace: "box", name: "build-box", address: "http://box", clients: ["agents/box"], token: "t", session: "{}" }, now);
-    const person = { issuer: "https://id.example.com", subject: "1", name: "Ana" };
-    changes.make("add", "budget.add", person, () => ({ settings: budgets.settingsFor(withNewBudget(budgets.now(), { name: "B", owner: "b", product: null, share: 50, covers: [] }, { pools: new Map([[pool, "Claude"]]), sources: new Set() })), setsLimit: true }));
-    store.saveThreads([{ workspace: "box", id: "b", project: "p", title: "B", parent: null, group: null, latestRun: "run", latestRunAt: now }]);
-    store.saveSessions("box", "b", "run", ["b"], now);
-    labels.say("box", "b", { owner: "b" }, person);
-    now = entered;
-    await pools.read();
-    pools.pass();
-    store.changeSettings(new Map([[EXPECTED_RESET(pool), { ...entry, expectedAt: entered + HOUR }]]), "enter", now);
-    now = to;
-    const after = wired(store, source, () => now);
-    await after.pools.read();
-    after.pools.pass();
-    assert.equal(store.expectedResets().size, 0);
-    assert.deepEqual(store.counted(fable).slice(-3).map(({ loans, lent }) => [loans, lent.get("b") ?? 0]), [[5, 5], [5, 0], [10, 0]]);
-  } finally {
-    store.close();
-  }
-});
