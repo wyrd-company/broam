@@ -409,8 +409,8 @@ export class Pools {
       // Without anything to count, a step can only settle something, which takes a reading or a day without one.
       if (!isCounted && (over === null || to <= over || (to < over + DAY && !measured.hasReadingIn(to - INTERVAL)))) continue;
       this.#store.transaction(() => {
-        const { ended, state } = measured(to, settled);
-        if (isCounted) counter!.count(this.#weeksOf(limit, measured, to, settled, { ended, state }, knownAt), to);
+        const { ended, state, learned } = measured(to, settled);
+        if (isCounted) counter!.count(this.#weeksOf(limit, measured, to, settled, { ended, state, learned }, knownAt), to);
         const confirmed = ended.slice(0, ended.findLastIndex(({ isConfirmed }) => isConfirmed) + 1);
         for (const period of confirmed) this.#settle(limit, period, knownAt(to, period.period.end!));
         this.#store.setReached(limit, to);
