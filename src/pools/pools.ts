@@ -3,7 +3,7 @@ import { WEEKS_BEFORE, type PastWeek } from "../budgets/waiting.ts";
 import type { KnownProvider, PoolId } from "../interface/v0-2/http-api.generated.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
 import type { AccountNow, AccountReadings, IntervalRead, Xolotl } from "../sources/xolotl.ts";
-import type { Account, Purpose, Store } from "../store/store.ts";
+import { KEPT, type Account, type Purpose, type Store } from "../store/store.ts";
 import { afterReadings } from "./expected-resets.ts";
 import { isFirstDay, WEEK_MEASURED } from "./forecast.ts";
 import { drawsOn, kindOf, rankOf, type Corrections } from "./limits.ts";
@@ -12,8 +12,6 @@ import { periodsOf } from "./periods.ts";
 import { promotionsOf } from "./promotions.ts";
 import { DAY, endOf, INTERVAL, intervalAt, intervalFrom, poolId, WEEK, type Limit, type Reading, type Seconds, type UsageIn } from "./types.ts";
 
-/** How long intervals and readings are kept. An open period keeps those that it needs for longer. */
-const KEPT = 5 * WEEK;
 /** The order in which a page shows the providers. */
 const ORDER: readonly KnownProvider[] = ["claude", "codex", "antigravity"];
 /** The providers whose accounts Xolotl holds. */

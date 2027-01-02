@@ -8,10 +8,10 @@ import type { Amount, BudgetId, KnownProvider, OverrideId, Owner, PoolId, ReadyI
 import { isLimit } from "../pools/limits.ts";
 import { summed, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
 import type { Beginning } from "../pools/periods.ts";
-import { DAY, endOf, HOUR, INTERVAL, MINUTE, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
+import { DAY, endOf, HOUR, INTERVAL, MINUTE, WEEK, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
 import { DRIVERS } from "../sources/sessions.ts";
 import { parseStoredNeedAnswer, type ParsedNeed, type RequestSample } from "../turns/need.ts";
-import { BUDGET_TABLES, FIRST_BUDGET } from "./budget-tables.ts";
+import { BUDGET_TABLES, FIRST_BUDGET, UNASSIGNED_BUDGET } from "./budget-tables.ts";
 import { Database, type Access, type Row, type Tables } from "./database.ts";
 import { takeStore } from "./from-0-2.ts";
 import type { Estimate } from "../budgets/estimates.ts";
@@ -258,6 +258,9 @@ export const TABLES: Tables = { name: "broam.db", mark: 0x42726d53, schema: SCHE
   // 0.3.0: budgets with IDs, in US dollars of all providers together.
   (db, { now }) => takeStore(db, now),
 ] };
+
+/** For how long intervals, readings and what belongs to them are kept, which is as long as Xolotl has its requests. An open period keeps those that it needs for longer. */
+export const KEPT = 90 * DAY;
 
 /** The state that has the time of a pool's first reading. */
 const firstReadingOf = ({ provider, account, window }: Pool): `first-reading ${string}` => `first-reading ${provider}/${account}/${window}`;
@@ -614,6 +617,9 @@ export type Used = Omit<Usage, "account" | "workspace"> & { readonly account: st
 /** The providers whose accounts Xolotl holds, so that a request without one was not made from a subscription. */
 const HELD_BY_XOLOTL: ReadonlySet<string> = new Set(["claude", "codex"]);
 
+/** The first Monday 00:00 UTC at a time or after it. 1970 began on a Thursday. */
+const weekFrom = (at: Seconds): Seconds => Math.ceil((at - 4 * DAY) / WEEK) * WEEK + 4 * DAY;
+
 /** For how long a workspace removal stays undoable, during which its Antigravity account stays open so an undo restores it intact. */
 const REMOVAL_UNDOABLE = 10 * MINUTE;
 /** When a `usage` row's account became known for a provider whose accounts Xolotl does not hold (by its client key, workspace account, or undone removal). */
@@ -621,6 +627,14 @@ const NAMED_AT = `max(
   coalesce((SELECT min(since) FROM client_key AS key WHERE key.client = usage.client AND key.workspace = usage.workspace AND (until IS NULL OR until > start)), 0),
   coalesce((SELECT min(since) FROM workspace_account AS own WHERE own.workspace = usage.workspace AND own.provider = usage.provider AND (until IS NULL OR until >= start + ${INTERVAL})), 0),
   coalesce((SELECT max(undone_at) FROM workspace_removal WHERE workspace = usage.workspace AND at <= start AND undone_at IS NOT NULL), 0))`;
+
+/** What of a table belongs to a pool and to no period of it that is settled. */
+const OPEN_IN = (table: string): string => `provider = ? AND account = ? AND window = ? AND interval >= coalesce((SELECT max(end) FROM period WHERE period.provider = ${table}.provider AND period.account = ${table}.account AND period.window = ${table}.window), 0)`;
+
+/** What one use was: whose, and when. */
+export type PrunedUse = Pick<UsageIn, "interval" | "workspace" | "session" | "provider" | "model">;
+/** Gives the ID of the budget that a use counts in. */
+export type PrunedFor = (use: PrunedUse) => string;
 
 /** The charges of a settled period that are written as one row each. */
 const addedUp = (charges: readonly SettledCharge[]): SettledCharge[] => summed(charges, (one) => `${one.owner}\n${one["work-type"]}\n${one.operator}\n${one.scheduled ?? false}`);
@@ -632,7 +646,7 @@ export class Store {
 
   constructor(folder: string | null, access: Exclude<Access, "alone"> = "write", now?: () => Seconds) {
     if (folder !== null) mkdirSync(folder, { recursive: true, mode: 0o700 });
-    this.#db = new Database(folder, TABLES, access);
+    this.#db = new Database(folder, TABLES, access, now);
     if (access === "write") this.#run("INSERT INTO secret VALUES ('caller', ?) ON CONFLICT DO NOTHING", randomBytes(32));
   }
 
@@ -833,10 +847,10 @@ export class Store {
       this.#run("DELETE FROM state WHERE substr(name, 1, length(?1)) = ?1", firstReadingOf({ provider, account: id, window: "" }));
       // When it comes back, or when nothing says whose something was by `at`, what is settled must not count again.
       if (HELD_BY_XOLOTL.has(provider)) {
-        this.#run("DELETE FROM usage WHERE provider = ? AND account = ?", provider, id);
+        this.#deleteUsage("usage.provider = ? AND account = ?", [provider, id], this.recordedBudgets());
       } else {
         const before = Math.min(at, Number.MAX_SAFE_INTEGER);
-        this.#run(`DELETE FROM usage WHERE provider = ?1 AND start < ?3 AND (account IN (?2, '') OR ${NAMED_AT} >= ?3)`, provider, id, before);
+        this.#deleteUsage(`usage.provider = ?1 AND start < ?3 AND (account IN (?2, '') OR ${NAMED_AT} >= ?3)`, [provider, id, before], this.recordedBudgets());
       }
       for (const [pool, entry] of this.expectedResets()) {
         if (pool.startsWith(`${provider}/`) && entry.account === id) this.#set(EXPECTED_RESET(pool), null, "account-ended", Math.min(at, Number.MAX_SAFE_INTEGER));
@@ -1005,7 +1019,8 @@ export class Store {
            AND EXISTS (SELECT 1 FROM override WHERE override.id = override_pool.override_id AND override.at < ?4)`,
         provider, account, window, end!,
       );
-      this.#uncount({ provider, account, window }, "<", end!);
+      // What allowances paid stays, because it is never counted in the seven days that a budget has used.
+      this.#run("DELETE FROM counted WHERE provider = ? AND account = ? AND window = ? AND interval < ?", provider, account, window, end!);
       this.#run("UPDATE usage_limit SET beginning = ?, learned = ? WHERE provider = ? AND account = ? AND window = ?", next === null ? null : JSON.stringify(next), learned === null ? null : JSON.stringify(learned), provider, account, window);
     });
   }
@@ -1017,9 +1032,9 @@ export class Store {
     return this.#all("SELECT interval, period_start AS start, measured_from AS \"from\", used, loans, lent FROM counted WHERE provider = ? AND account = ? AND window = ? ORDER BY interval", provider, account, window).map((row) => ({ ...(row as unknown as Counted), lent: new Map(Object.entries(JSON.parse(row["lent"] as string) as Record<BudgetId, number>)) }));
   }
 
-  /** What allowances paid, in the order of the intervals. */
+  /** What allowances paid in the periods that are not settled, in the order of the intervals. */
   paidBack({ provider, account, window }: Pool): PaidBack[] {
-    return this.#all("SELECT interval, client, session, model, budget, kind, allowance, percent FROM paid WHERE provider = ? AND account = ? AND window = ? ORDER BY interval, rowid", provider, account, window) as unknown as PaidBack[];
+    return this.#all(`SELECT interval, client, session, model, budget, kind, allowance, percent FROM paid WHERE ${OPEN_IN("paid")} ORDER BY interval, rowid`, provider, account, window) as unknown as PaidBack[];
   }
 
   keepCounted({ provider, account, window }: Pool, { interval, start, from, used, loans, lent }: Counted, paid: readonly PaidBack[]): void {
@@ -1068,12 +1083,9 @@ export class Store {
   }
 
   /** Forgets what was written down from an interval on, so that it is counted again. */
-  uncountFrom(pool: Pool, interval: Seconds): void {
-    this.#uncount(pool, ">=", interval);
-  }
-  #uncount({ provider, account, window }: Pool, which: "<" | ">=", interval: Seconds): void {
+  uncountFrom({ provider, account, window }: Pool, interval: Seconds): void {
     this.transaction(() => {
-      for (const table of ["counted", "paid"]) this.#run(`DELETE FROM ${table} WHERE provider = ? AND account = ? AND window = ? AND interval ${which} ?`, provider, account, window, interval);
+      for (const table of ["counted", "paid"]) this.#run(`DELETE FROM ${table} WHERE ${OPEN_IN(table)} AND interval >= ?`, provider, account, window, interval);
     });
   }
 
@@ -1228,8 +1240,55 @@ export class Store {
     return this.#get("SELECT min(start) AS start FROM interval")!["start"] as number | null;
   }
 
-  /** Deletes intervals and readings from before a time that no open period needs. A limit that was not read since then is gone. */
-  deleteBefore(until: Seconds): void {
+  /**
+   * Gives the budget of a use by what is written down of its thread: what an operator set for it or for the closest thread above
+   * it, or else what one of these declared, or else Unassigned. A budget that was merged is the one that it became a part of.
+   */
+  recordedBudgets(): PrunedFor {
+    const read = (sql: string): Map<string, string> => new Map(this.#all(sql).map(({ workspace, thread, value }) => [`${workspace}\n${thread}`, value as string]));
+    const pins = read("SELECT workspace, thread, budget_id AS value FROM thread_attribution");
+    const declared = read("SELECT workspace, thread, declared_budget AS value FROM thread_meta WHERE declared_budget IS NOT NULL");
+    const parents = read("SELECT workspace, id AS thread, parent AS value FROM thread WHERE parent IS NOT NULL");
+    const sessions = read("SELECT workspace, session AS thread, thread AS value FROM thread_session ORDER BY since, since_number");
+    const merged = new Map(this.#all("SELECT id, merged_into FROM budget WHERE merged_into IS NOT NULL").map(({ id, merged_into: into }) => [id as string, into as string]));
+    return ({ workspace, session }) => {
+      const above = new Set<string>();
+      for (let thread = sessions.get(`${workspace}\n${session}`); thread !== undefined && !above.has(thread); thread = parents.get(`${workspace}\n${thread}`)) above.add(thread);
+      const first = (of: ReadonlyMap<string, string>): string | undefined => [...above].map((thread) => of.get(`${workspace}\n${thread}`)).find((found) => found !== undefined);
+      let budget = first(pins) ?? first(declared) ?? UNASSIGNED_BUDGET;
+      while (merged.has(budget)) budget = merged.get(budget)!;
+      return budget;
+    };
+  }
+
+  /** Deletes some of the usage, and adds it to what its budgets used in all. A request without a price costs what the others of its provider do on average. */
+  #deleteUsage(where: string, values: readonly SQLInputValue[], budgetOf: PrunedFor): void {
+    const spent = new Map<string, number>();
+    const rows = this.#all(
+      `SELECT start AS interval, workspace, session, usage.provider, model, sum(price + unpriced_tokens * coalesce(average, 0)) AS usd
+       FROM usage LEFT JOIN (SELECT provider AS of, sum(price) / nullif(sum(tokens - unpriced_tokens), 0) AS average FROM usage GROUP BY provider) ON of = usage.provider
+       WHERE ${where} GROUP BY 1, 2, 3, 4, 5`,
+      ...values,
+    );
+    for (const row of rows) {
+      const budget = budgetOf(row as unknown as PrunedUse);
+      spent.set(budget, (spent.get(budget) ?? 0) + (row["usd"] as number));
+    }
+    for (const [budget, usd] of spent) this.#run("INSERT INTO budget_lifetime_spend VALUES (?, ?) ON CONFLICT DO UPDATE SET pre_retention_usd = pre_retention_usd + excluded.pre_retention_usd", budget, usd);
+    this.#run(`DELETE FROM usage WHERE ${where}`, ...values);
+  }
+
+  /** What each budget used in intervals that are deleted, in US dollars, by its ID. */
+  lifetimeSpend(): ReadonlyMap<string, number> {
+    return new Map(this.#all("SELECT budget_id, pre_retention_usd FROM budget_lifetime_spend").map(({ budget_id: id, pre_retention_usd: usd }) => [id as string, usd as number]));
+  }
+
+  /**
+   * Deletes intervals and readings from before a time that no open period needs. A limit that was not read since then is gone.
+   * What is deleted stays in what its budgets used in all, by \`budgetOf\`. The calendar weeks that lose an interval are worked
+   * out for the last time by \`snapshot\`, which gets the start of the first week that stays, and then frozen.
+   */
+  deleteBefore(until: Seconds, { budgetOf = this.recordedBudgets(), snapshot }: { readonly budgetOf?: PrunedFor; readonly snapshot?: (before: Seconds) => void } = {}): void {
     this.transaction(() => {
       const needed = new Map<string, Seconds>();
       for (const limit of this.#windows()) {
@@ -1244,7 +1303,11 @@ export class Store {
           this.#run("DELETE FROM state WHERE name = ?", firstReadingOf(limit));
         } else needed.set(provider, Math.min(needed.get(provider) ?? until, since));
       }
-      for (const { provider } of this.#all("SELECT DISTINCT provider FROM usage")) this.#run("DELETE FROM usage WHERE provider = ? AND start < ?", provider!, needed.get(provider as string) ?? until);
+      const whole = weekFrom(until);
+      snapshot?.(whole);
+      for (const table of ["weekly_snapshot", "weekly_breakdown"]) this.#run(`UPDATE ${table} SET frozen = 1 WHERE week_start < ? AND frozen = 0`, whole);
+      for (const { provider } of this.#all("SELECT DISTINCT provider FROM usage")) this.#deleteUsage("usage.provider = ? AND start < ?", [provider!, needed.get(provider as string) ?? until], budgetOf);
+      this.#run("DELETE FROM paid WHERE interval < ?", Math.min(until, ...needed.values()));
       this.#run("DELETE FROM removed_charge WHERE interval < ?", Math.min(until, ...needed.values()));
       this.#run("DELETE FROM reported_reading WHERE known < ?", until);
       this.#run("DELETE FROM recorded WHERE EXISTS (SELECT 1 FROM recorded AS next WHERE next.name = recorded.name AND next.number > recorded.number AND next.at < ?)", until);

@@ -14,10 +14,10 @@ import type { EpicFinished, EstimateRequest, FinishRequest, Label, LabelRequest,
 import { Labels, labelThere, type Covers, type Facts } from "../labels/labels.ts";
 import type { Corrections } from "../pools/limits.ts";
 import { Pools, type Measured } from "../pools/pools.ts";
-import { WEEK, type Seconds } from "../pools/types.ts";
+import type { Seconds } from "../pools/types.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
 import { Xolotl, type AccountNow } from "../sources/xolotl.ts";
-import { Store, type Joining, type Project, type StoredMove, type Thread } from "../store/store.ts";
+import { KEPT, Store, type Joining, type Project, type StoredMove, type Thread } from "../store/store.ts";
 import type { ParsedNeed } from "../turns/need.ts";
 import { purposesOf, settleRemovals } from "../workspaces/whose.ts";
 
@@ -109,7 +109,7 @@ export class Tasks {
   pass(front?: Front): Pick<Measured, "accountsLeftOut"> {
     if (front !== undefined) this.#front = this.#filteredFront(front);
     this.#changes.forget();
-    this.#store.forgetWorkflows(this.now - 5 * WEEK);
+    this.#store.forgetWorkflows(this.now - KEPT);
     this.#pools.pass();
     // Limits by type of work are from before 0.2.0, so the first pass that finds one is that of the update.
     if (this.#store.state("old-limits-since") === null && this.#budgets.now().division.caps.size > 0) this.#store.setState("old-limits-since", this.now);
