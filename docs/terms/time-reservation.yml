@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Time reservation
+description: >-
+  A scheduled recurring or one-off window in a person's timezone that holds back a chosen percentage of a provider's shorter limit—such as a five-hour window—for one [budget](budget.yml) so heavy concurrent work cannot lock that person out.

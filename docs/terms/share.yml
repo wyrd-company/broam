@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Share
 description: >-
-  The part of every weekly [pool](pool.yml) that a [budget](budget.yml) allows, as a percentage of each pool's [period](period.yml). A person can set another percentage for one pool. Use of one pool is never converted into use of another.
+  The percentage of combined rolling seven-day capacity allocated to a [budget](budget.yml), expressed across all independent provider [pools](pool.yml) together in list-price [work](work.yml). A share change can take effect immediately or on a scheduled date.

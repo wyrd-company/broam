@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Owner
 description: >-
-  What a [thread](thread.yml)'s usage is for: a product, or an epic inside a product. An epic ends when it is [finished](finished-epic.yml), and a product does not end. A [budget](budget.yml) for [types of work](work-type.yml) counts as an owner like a product. An owner is written as a path, such as `storefront` or `storefront/checkout-epic`.
+  The [budget](budget.yml) or [epic](epic.yml) ID to which a [thread](thread.yml)'s usage is attributed, resolved from explicit reattribution, thread group, managed [work type](work-type.yml), place, person or [Unassigned](unassigned.yml).

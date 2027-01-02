@@ -1,0 +1,24 @@
+$schema: https://refinery.systems/ontology/decision-record
+relationships:
+  contextualizes:
+    - combined-capacity-and-pacing
+description: >-
+  Independent provider subscriptions reset on different days and hours of the week. When a budget allocates a percentage of combined capacity across all providers together, no single provider reset defines the budget's boundary.
+considered-options:
+  "1": >-
+    **Fixed Broam calendar week.** Reset all budgets on a single fixed weekly boundary such as Monday 00:00 UTC, independent of provider resets.
+  "2": >-
+    **Rolling seven-day window for gating, calendar weeks for reporting.** Gate each budget against its spend over the trailing seven days relative to combined rolling capacity, support scheduled effective dates for policy changes, and slice historical Reporting by calendar weeks and arbitrary date ranges.
+decision-outcome:
+  chosen-option: 2
+  justification: >-
+    A rolling seven-day gate removes artificial weekly cliffs disconnected from staggered provider resets and lets mid-window share reductions phase in smoothly without abruptly cutting off active work, while calendar-week Reporting remains easy to read and compare week over week.
+expected-outcomes:
+  positive:
+    - >-
+        Smooth gating behavior across staggered Claude, Codex and Antigravity reset schedules.
+    - >-
+        Natural phase-in for share adjustments and scheduled effective dates.
+  negative:
+    - >-
+        Gating reads trailing seven-day interval sums rather than a single counter from one reset timestamp.

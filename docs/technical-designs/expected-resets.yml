@@ -31,21 +31,19 @@ proposed-design:
 
     | Goes by `plan-until` | What that changes |
     |---|---|
-    | The even pace, and every budget's line | Both reach their end at that time, so budgets are further behind their lines |
-    | Forecasts, and when a budget or a pool runs out | They end there. What would run out only after it does not run out |
-    | Which gates narrow | Fewer do, because less is on course to be used |
-    | What budgets lend | The part of the week that has passed is larger and fewer hours are left, so they lend more. In a week's first day they lend nothing all the same |
-    | How much of an epic's estimate counts | It falls to the epic's own pace by that time |
-    | Ready work | More would go unused, so it is released before that time |
-    | When a closed budget and a held thread go on | At that time, with "about" and marked as expected. What waits for the run that holds a narrowed budget's one place still has no time |
+    | The even pace | Reaches its end at that time, so pools ahead of reset show expiring surplus sooner |
+    | Pool exhaustion warnings | End at `plan-until`; a pool that would run out only after it does not warn |
+    | Pool-scoped windfall credits | Expiring surplus is evaluated against `plan-until` (`< 48` hours left and `>= 15` points behind even pace), unlocking windfall capacity before the announced reset ([Combined capacity and pacing](combined-capacity-and-pacing.yml)) |
+    | Ready work | Expiring surplus above the reserve unlocks ready-work releases before `plan-until` |
+    | When a provider-local blocker reopens | At `plan-until`, with "about" and marked as expected |
     | Which held resets are due | Only by whether an entry is live, as `beside-a-held-reset` says |
 
     | Stays as it is | |
     |---|---|
-    | Shares, exceptions, lending switches and the reserve | |
+    | Combined shares, lending switches and the reserve | |
     | When a pool stops ordinary work, which is what is left of its reserve | |
-    | Charges, periods, what was settled | |
-    | Overrides and reservations | An override ends with the period, whenever that is |
+    | Charges, periods, rolling 7-day ordinary spend and settled history | |
+    | Overrides and short-window reservations | Overrides follow their own rolling expiry |
     | Short pools | |
 
     A forecast that there is not enough data for stays unknown, and then the entry moves the even pace and the lines alone.

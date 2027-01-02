@@ -1,0 +1,63 @@
+$schema: https://refinery.systems/ontology/technical-design
+relationships:
+  related-to:
+    - four-pages
+    - combined-capacity-and-pacing
+    - unified-budgets-and-attribution
+    - short-window-reservations
+  contextualized-by:
+    - direct-oidc-for-standalone-ui
+objective: >-
+  Serve a mobile-first standalone web interface directly from `broam serve` authenticated via direct OIDC—sharing visual tokens and semantics with the desktop Kiroshi plugin—so operators can inspect budgets, epics and provider pacing, review staged change sets, and inspect and reassign threads from any phone browser.
+background:
+  current-design: >-
+    Broam's UI lives solely inside `@wyrd-company/kiroshi-plugin-broam` (Shadow DOM inside T3 Code Desktop) and authenticates every person call through Kiroshi's signed controller headers. Mobile T3 Code cannot load custom plugin front ends.
+  problems:
+    - >-
+        Operators on a phone have no way to check active budgets, inspect threads with their models and assigned budgets, reassign misattributed threads, or approve agent change sets.
+design-challenges:
+  dual-authentication-and-operator-authorization: |-
+    Both Kiroshi signed calls (desktop plugin) and direct OIDC browser sessions (standalone UI) resolve to `Person { issuer, subject, name }` for audit records and overrides.
+
+    - **Explicit operator authorization:** Enabling `oidc` in `/etc/broam/config.yml` requires an explicit `access` policy—Broam refuses to start with `oidc` configured and no `access` rule, and refuses any non-loopback `http://` `public-url` at startup, so arbitrary accounts on a shared IdP or plaintext remote sessions can never mutate budgets:
+      - `allowed-subjects`: non-empty list of permitted OIDC `sub` identifiers, OR
+      - `required-claim`: `{ name, value }` (such as a group or role claim checked in the ID token / userinfo), OR
+      - `provider-restricted: true`: explicit operator declaration that the OIDC client itself is restricted to authorized operators at the identity provider (logged clearly at startup).
+    - **Login, session lifecycle and per-request policy checks:** Uses Authorization Code + PKCE (`S256`) with strict verification of OIDC `state` (bound to an `HttpOnly`, `SameSite=Lax` login cookie to prevent login CSRF) and `nonce` (matched against the verified ID token's `nonce` claim to prevent replay). Server-side sessions are stored in `broam.db` (`oidc_session` table, recording `issuer`, `client_id`, `subject`, `name`, and verified `claims_json`) behind an `HttpOnly`, `Secure` (for HTTPS `public-url`), `SameSite=Lax` cookie plus a double-submit `X-Broam-CSRF` header on every mutating request. Sessions default to `session-ttl: 24h` (configurable). On **every** authenticated request, Broam re-validates the session against the **currently configured** `oidc.issuer`, `oidc.client-id`, and `oidc.access` policy—immediately rejecting and deleting any session that no longer satisfies the active rule (including transitions from `provider-restricted: true` to `allowed-subjects` or `required-claim`). `POST /auth/logout` deletes the server-side session immediately.
+    - **Browser framing, CSP and untrusted agent text:** Every standalone HTML and asset response sends `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`, `X-Frame-Options: DENY`, and `X-Content-Type-Options: nosniff` so a sibling-subdomain page cannot frame the standalone UI and clickjack authenticated mutations. All agent-authored strings (budget names, descriptions, outcomes, change-set rationales, thread titles) are rendered strictly as plain text (`textContent` / escaped text nodes, never `innerHTML`), and `github_url` links allow only `https://`.
+    - **Identity alignment and personal budget handles:** Audit logs show one person across Kiroshi and standalone OIDC under the assumption that both use the same OIDC `issuer` with public/shared `sub` values (either sharing a client or an IdP configured for non-pairwise subjects). Personal budgets do **not** match by OIDC `sub`; they match threads by the **operator handle** reported by each joined workspace (assumed to name the same person consistently across workspaces). The budget form lets an operator pick from observed workspace handles when binding a personal budget.
+  mobile-first-without-crippling-desktop: >-
+    At phone widths (`360px–430px`), multi-column provider grids and dense tables collapse into clean single-column cards with sticky bottom navigation (`Budgets`, `Threads`, `Changes`, `More`), 44px touch targets, and a staged **Change Set** tray showing accumulated edits and pending agent proposals. At desktop widths (`>= 960px`), the same shared components render the full-width layout with side-by-side provider pacing strip, expanded budget/epic rows, inline Change Set drawer, and Reporting/Audit/Environments views.
+  share-design-tokens-and-components: >-
+    The standalone UI served from `/ui/*` by `broam serve` and the Kiroshi plugin bundle (`packages/kiroshi-plugin-broam`) import the same shared frontend modules and CSS custom property tokens (supporting automatic light/dark mode via `prefers-color-scheme` standalone and T3 Code theme variables inside Kiroshi), keeping colour semantics (amber = action/limit attention, grey = neutral usage, blue = primary action, green = surplus/approved) identical. Branding uses `brand/broam-icon.svg` for the header mark, browser favicon and mobile home-screen touch icon, and `brand/broam-logo.svg` / `brand/broam-logo-dark.svg` on the standalone sign-in screen.
+proposed-design:
+  navigation-and-screens: |-
+    | View | Primary job on mobile (`390px`) | Full desktop additions (`>= 960px`) |
+    | --- | --- | --- |
+    | **Budgets** | Combined rolling 7-day bar, compact provider pacing cards (highlighting high-surplus windfalls and scarcity), list of ongoing budgets (with expandable sub-slices) and standalone epics (showing share, rolling 7-day spend, cumulative spend vs bet, live ETA, and over-bet badge), quick stage-edit controls, and active short-window time reservations. | Full-width interactive share bar with draggable/keyboard edges, expanded provider pacing cards (promotions, expected resets, held resets, 5h limits), inline epic outcomes/GitHub links, and ready-work queue. |
+    | **Threads** | Fast searchable/filterable thread list (`All`, `Unassigned`, `Held`, or by budget/environment). Every row shows **`group / project`**, **thread name**, **active model**, **assigned budget pill**, and recent spend. Tap a thread's budget pill (or multi-select threads) to stage a reassignment directly into the Change Set tray; held threads offer inline **Override** and **Ask need**. | Multi-column table with bulk filter actions (resolving to explicit thread IDs when staged), parent/child thread lineage preview, and click-through to T3 Code. |
+    | **Changes** *(with badge count)* | Shows pending **agent proposals** (with proposing thread, rationale, `overtaken` banner when `division_revision > base_revision`, and full field-level impact preview) and the operator's own **staged draft** (accumulated edits/fixes). One-tap **Preview**, **Tweak** (forks into an editable operator draft), **Apply all**, or **Dismiss** (with optional feedback note sent back to subscribed agent threads). | Side-by-side before/after division bar and ETA diff, item-by-item toggle inside a multi-operation change set, and full **Fix budget** actions (convert ongoing ↔ epic, merge duplicate budgets, re-parent sub-slices, schedule effective date, close/reopen/delete unused). |
+    | **More** *(Reporting, Audit, Environments, Reservations, Work Types)* | Calendar-week Reporting summary cards (ongoing utilization, closed epic actual vs bet and duration, Unassigned/override leakage by repo/provider/work type), chronological **Audit log** (who changed what when), **Time Reservations**, **Work Types**, and **Environments** health/hold switches. | Dedicated top-level tabs for **Reporting** (multi-week charts + date-range picker), **Audit**, **Environments**, and **Notifications**. |
+  configuration-surface: |-
+    Optional `oidc` section in `/etc/broam/config.yml` (the callback URL is always `<public-url>/auth/callback`):
+
+    ```yaml
+    oidc:
+      issuer: https://idp.example.com
+      client-id: broam
+      client-secret:
+        vault:
+          path: apps/broam
+          key: oidc_client_secret
+      public-url: https://broam.example.com
+      session-ttl: 24h
+      access:
+        allowed-subjects:
+          - operator-sub-1
+    ```
+
+    `access` accepts exactly one of `allowed-subjects` (non-empty string list), `required-claim` (`{ name, value }`), or `provider-restricted: true`. `session-ttl` defaults to `24h`. `public-url` must use `https://` except for loopback development addresses (`http://127.0.0.1`, `http://[::1]`, `http://localhost`); Broam refuses non-loopback `http://` at startup. When `oidc` is omitted, `/ui` displays a configuration notice and Kiroshi signed calls continue operating normally.
+  standalone-routes: |-
+    - `GET /` and `GET /ui/*` — serves the standalone SPA shell, `brand/broam-icon.svg`, and fingerprinted static assets with strict CSP (`frame-ancestors 'none'`).
+    - `GET /auth/login`, `GET /auth/callback`, `POST /auth/logout`, `GET /auth/me` — OIDC Authorization Code + PKCE + `state`/`nonce` login flow, server-side session teardown, and session status.
+    - `POST /v1/people/{action}` — accepts either a Kiroshi-signed request (desktop plugin) or a valid authorized OIDC session cookie + matching `X-Broam-CSRF` header (standalone UI), executing the exact same backend handlers and audit logger.

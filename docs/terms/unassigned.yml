@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Unassigned
 description: >-
-  The [budget](budget.yml) that holds the part of each weekly [pool](pool.yml) that no other budget has a [share](share.yml) of. Threads draw on it that have no [owner](owner.yml), or one that has no budget and whose product has none, when no budget covers their [type of work](work-type.yml).
+  The [budget](budget.yml) that holds the share of combined capacity not allocated to any other budget. Threads whose attribution rules match no explicit reattribution, [epic](epic.yml), [work type](work-type.yml), place or person count here.

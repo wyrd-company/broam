@@ -23,43 +23,26 @@ design-challenges:
     Use is grey, and the rule for amber is one for all pages, made of figures that Broam gives.
 proposed-design:
   high-level-overview: >-
-    The plugin has four pages behind one icon, and each reads an action of its own. Budgets shows the present week, Notifications what a person can put right, Environments whether agents are held, and Reporting the weeks that are settled. When a week is settled, Broam writes how each budget stood, so that Reporting shows it as it was.
+    Broam's UI views (shared between the Kiroshi desktop plugin and the standalone mobile-first web UI defined in [Standalone mobile-first web UI](standalone-mobile-ui.yml)) separate day-to-day budgeting, thread attribution, staged changes, actionable notifications, historical reporting, audit history, and environment health so each view reads only the slice it shows.
   frame: |-
-    Four tabs stand at the top: **Budgets**, **Notifications** with its count, **Environments** and **Reporting**. The sidebar icon opens Notifications while the dot is on and Budgets otherwise. Each page uses the full width of the window from 390 pixels on, and works by keyboard alone. Everything opens in place, and there are no dialogs. A change shows at the bottom of the page with **Undo** for as long as it can be undone.
+    On desktop (`>= 960px`), top navigation exposes **Budgets**, **Threads**, **Changes** (with pending count), **Notifications** (with count), **Reporting**, **Audit**, and **Environments** (on mobile widths `360px–430px`, sticky bottom navigation groups these into **Budgets**, **Threads**, **Changes**, and **More**, as [Standalone mobile-first web UI](standalone-mobile-ui.yml) defines). The sidebar icon opens Notifications while the dot is on and Budgets otherwise. Everything opens in place with no dialogs, and direct operational settings show **Undo** for ten minutes while policy edits stage into **Changes**.
 
-    Two states stand in one line at the top of all four pages, because they are about every figure: that Broam cannot be reached, with the age of what is shown and every change turned off, and that Xolotl does not answer, so that budgets are not applied. Neither is a notification, because no action on the page ends it.
+    Two states stand in one line at the top of all views, because they are about every figure: that Broam cannot be reached, with the age of what is shown and every change turned off, and that Xolotl does not answer, so that budgets are not applied. Neither is a notification, because no action on the page ends it.
 
-    | Page | Reads | When |
+    | View | Reads | When |
     |---|---|---|
     | Budgets | `budgets`, and `budget` for each open row | When it opens, every 30 seconds, and after a change |
-    | A form on it | `choices`, and the previews | When the form opens, and as the person changes it |
+    | Threads | `threads` | When it opens, on filter change, and after a change |
+    | Changes | `change-sets`, `choices`, and change-set previews | When it opens, on edit, and after a change |
     | Notifications, its count and the dot | `notifications` | Once a minute for all three, also while no page is open, and after a change |
+    | Reporting & Audit | `report`, `audit` | When it opens, and when its view changes |
     | Environments | `environments` | When it opens, every 30 seconds, and after a change |
-    | Reporting | `report` | When it opens, and when its view changes |
 
-    `api` in the service has one module for each of these reads. They share what the worker handed over after its last pass, so none of them works a week out.
-  budgets-page: |-
-    **The bar** divides the week, with an edge for each share and the reserve at its end. Each block has the same lines, filled by what is used of the share there and marked at the even pace. Antigravity always has both its lines. Fable has a line in every block when it stops any budget's work first or Claude's column is open. With one provider chosen above the bar, the block itself is filled and only that provider's lines appear. For Claude, Fable also appears when it reaches its reserve first. A change of a share then goes to every pool of the chosen provider. Hidden limits still apply. **Same shares as every provider** takes back what differs there. When a provider's pools have different shares of a budget, the block is as wide as the share of the first, and each cell of the table names its own. An edge stands for one share. So with that provider chosen, a budget with separate shares has none, and the edge before it rests, for the pointer and for the keyboard. Its block says both shares, such as "12% / 30%", and a press on them opens **Separate shares** in the provider's column. What Unassigned or a product has left is set by nobody and rests no edge.
-
-    **The table** has a row for each budget with its share, for Unassigned, for the reserve and for what was used elsewhere, and one column for each provider. A cell has a line for each of the provider's pools that is `inside` no other. So Antigravity always shows its two allowances. What a cell says in words is what is out of the ordinary: closed until when, one at a time, borrowed how much, runs out when.
-
-    The row of a product shows its total, its epics included, and each epic has a row below it. What the row says in words, and its amber, go by the product's own part without the epics, which is `own`, because that is what holds its work. The open row names that part: its share, what it used, and its loans. The share bar shows the same part as a block beside the epics.
-
-    A pool that is `inside` another, such as Fable's, stands below that one when the column or the row is open, and when it stops work first. In a column it does when it reaches its reserve before the outer pool does. In a row it does when the budget is closed on it or runs out there earlier than on the outer one. It is shown as a part of the outer pool's week, as `a-part-of-the-week` says.
-
-    **An open column** has the forecast, the reset, a line for an expected reset, one for a promotion, one for each budget with separate shares, the shorter limits, what was lent, the held resets, and what is unusual about the provider: a model without a limit or a price, other limits, accounts that are not measured. A model that is used from no subscription, and so belongs to no provider with a column, is not shown. **Expect a reset** and **Add promotion** open a form there, and a press on an entry opens the same form with **Remove**. The pages say "expected" with the time, and show the week's own reset beside it. A provider with more than one allowance of its own, as Antigravity has, also offers **Separate shares**, which gives a budget or the reserve another share of each. Nothing of that shows while the shares are the same. Fable has none, because it is a part of Claude's week. Held resets that refill the same and expire together are one line with what they are for, their number and their expiry, such as "2 Fable resets". When Broam does not know what one refills, the line says "Limit unknown".
-
-    One column can open by itself, where the window is at least 1,400 pixels wide: that of the provider with the amber budget whose share ends first, a closed one before any other. When no budget is amber, none does. What a person opens, closes or works in stays so.
-
-    **An open row** has what the budget covers, its two switches, **Edit budget**, its loans, an epic's estimate and **Finish epic**, and three lists. **Held threads** has each thread with why it waits and until when, and a press opens the thread. One that waits for the run that holds a narrowed budget's one place has "Until that run ends" in the place of a time. One that Broam could not continue says that it waits for a person. **Extra usage** has each override with the person who gave it, the amount and what of it is used, and **Withdraw** while it is open. **Finished epics** has those whose share came back to this budget, with **Undo** and **Dismiss**. A closed row counts its held threads. What a budget covers is read with its open row and with the form, which ticks what `choices` says it covers. Unassigned lists the projects that no budget covers, each with **Add budget**. The page calls that budget by its name, while the reasons of its threads say "work without a budget", as they do at the thread.
-
-    **The form** of a budget stands below the bar, in which its block is marked. While it is open, the slider and the number in it set the share, and the bar follows. It has the budget's name, its share, the two switches and **Covers**, which offers **Projects and epics** or **Type of work**. The first lists environments with their projects, thread groups, and epics without a budget. A tick at such an epic makes the budget that epic's, inside its product's when that has one. **Part of** makes it an epic that Broam does not know yet. The second lists the work types, with what those that are ticked used in the last finished week. A new budget without a name is called by what was ticked first. What another budget covers says so and moves when a person ticks it. One save sets everything in the form.
-
-    **Ready work** stands below the table: each item with its budget, its providers, what an epic's estimate still asks for, and where it stands, in the words of the [HTTP API](../specifications/http-api.yml)'s states. **Add work** offers the budgets, the epics without one and the workflows that have asked for a start. An item begins when its turn has come and a provider would leave something over, so it has no time of its own to show. That no event goes out stands here, because only this work waits for one.
+    `api` in the service has one module for each of these reads. They share what the worker handed over after its last pass, so none of them recomputes the window per request.
+  budgets-page: >-
+    Superseded by [standalone mobile UI](standalone-mobile-ui.yml), [combined capacity and pacing](combined-capacity-and-pacing.yml) and [unified budgets and attribution](unified-budgets-and-attribution.yml). Both the Kiroshi desktop plugin and the standalone mobile-first web interface render the combined rolling seven-day division bar, provider pacing cards, unified ongoing budgets (with nested sub-slices) and standalone epics (with effort bets, live ETAs and over-bet flags), active short-window time reservations, ready work, and the staged Change Set tray.
   a-part-of-the-week: |-
-    Fable's limit is a part of Claude's week and never more than half of it. So the Budgets page shows it in percent of Claude's week: "22.7% of 50%", with a bar half as long as Claude's. A budget with a share of 35% has "of 17.5%" there.
-
-    Everything else keeps the pool's own percent. A share is one number for every pool, readings, charges and decisions go by the pool's own limit, and the [HTTP API](../specifications/http-api.yml) gives every figure of a pool in its own percent, with `part` beside it. The page multiplies by `part` in one function, through which every figure in a line of a pool that is `inside` another goes: what is used, the share, the forecast, what is borrowed and lent, what is left of the reserve, and the marks on the bar. It rounds to a tenth after that. What a person types or grants, such as a share or an override's amount with what of it is used, stays the number that it is, and so does the text of a reason, which names the limit that it is about.
+    Fable's nested weekly limit is a part of Claude's week and never more than half of it. On Claude's provider pacing card, Broam scales Fable's bar by `part` ("22.7% of 50%", half as long as Claude's) so nested model-family pressure reads cleanly beside the outer pool. Nested pools are excluded from combined capacity `C_total` (`combined-capacity-and-pacing.yml`), while readings and provider-local exhaustion guards still evaluate Fable in its own percentage with `part` beside it.
 
     | `part` | Figures and bar | Words |
     |---|---|---|
@@ -93,8 +76,12 @@ proposed-design:
     | An agent is not held to budgets | It let two or more turns go ahead since it last asked | Its hook asks, or its environment is only measured | **Copy repair command** |
     | An environment cannot be reached | A day after it last answered | It answers or is disconnected | **Open environment**, where **Disconnect** is |
     | An expected reset did not come | Two hours after its time, by a reading | A new time, its removal, or a reset, also the announced one when it comes after all | **Set a new time**, **Remove** |
-    | An old limit by type of work holds | The update | The limit ends | **Add budget**, **Drop the limit** |
-    | A planned epic has no budget | It has an estimate | It has a budget, is finished, or its estimate is gone | **Add budget**, **Finish epic** |
+    | An old limit by type of work holds | The update | The limit ends via a change set | **Review in Change Set** |
+    | A pending agent change set awaits review | Agent submits proposal | Approved, tweaked or dismissed | **Open Changes** |
+    | A scheduled share change is blocked | Effective time passes with insufficient room | Resolved or cancelled via a change set | **Open Changes** |
+    | A migrated work type needs review | 0.2.0 upgrade seeds a step tag | Reviewed or merged via a change set | **Open Work Types** |
+
+    An agent plan or estimate never creates an epic or raises a notification on its own; proposals enter the **Changes** queue explicitly via `propose_change_set`.
 
     They stand in this order and, within one kind, the oldest first. The agents of an environment that has an entry of its own have none, because they cannot be repaired until it is back. An agent that let a single turn go has none, because that says nothing about its next turn and would be gone before anybody came. Environments shows it, in grey. Held threads, extra usage and finished epics have none, because nothing waits for a person there.
 
@@ -107,29 +94,17 @@ proposed-design:
     Every open window of T3 Code asks, so one window asks once a minute at most, whatever it shows: one question is for the dot, the count and the open page together, and all three show what came of it. A question that got no answer counts like any other, because every window would ask at once when Broam is back. So Kiroshi's signal that its connection is back asks nothing either, and the dot is right within a minute. Only what a person does in the window asks at once: a change, **Retry**, and signing in as somebody else. A window that nobody can see asks nothing, and asks when it is seen again. When Broam or Kiroshi does not answer, or Broam refuses for a reason that passes, the dot stays as it was, so it does not blink. It goes when the person signs out or Broam's connection is taken away.
   environments-page: >-
     One line for each environment, those with a problem first, as Broam sends them: its name, the problem in words, the marks of its agents, and the switch **Held to budgets**. The switch is `workspace.hold`, and what only measuring means is unchanged. The address of a page can name an environment, whose line is then open. An open line has each agent with when it last asked, or with how many turns went ahead and **Copy repair command**, the address of its T3 Code server, the names of its keys in Xolotl, and what was used there outside of any thread, when there is some. **Disconnect** stands apart at its end and asks once in place: its agents are no longer held, and what they use from then on counts in Unassigned. It is `workspace.remove`. Below the environments stand the keys that nobody has joined with, each with its use, and the command that joins an environment, which is alone on the page while there is none.
-  reporting-page: |-
-    Three views, **Budgets**, **Types of work** and **People**, each with a column for every weekly pool that is inside no other, and six finished weeks. A pool's weeks end at its own resets, so each column names its own dates, and a week that was reset early is shorter. So is Claude's after a claimed Fable reset, which ends that week in Broam. The head of a column has what was used and what expired.
-
-    A budget's row has its share, what it used, borrowed and lent, and what expired. What the budgets used, what was used elsewhere and what was used before measuring make up what the head says was used. Types of work and people have what they used. **Scheduled** is what workflows and scheduled tasks began and nobody is registered for. Extra usage stands in the row of the budget and of the person whose threads used it. Who gave it stands in the budget's open row.
-
-    A row's columns are its six weeks, the newest at the right, and a line at each marks the share of that week. Used, lent and expired fill a column up to the line, and what was borrowed or is extra usage stands above it. All weeks of a cell have one scale, so the line moves where the share did. Types of work and people have one scale in the whole view. Two buttons step through the weeks, a press on a column chooses its week, and the figures of the chosen week stand in words beside every chart. A chart's text for a screen reader has all its weeks. The rows are those of all six weeks, in the same order in each.
-
-    What is not known says so and has no figure. A week from before Broam 0.2.0 has its bars without a line, and its column says "Shares, loans and extra usage not known". **Nobody registered** says there that it includes scheduled work, and **Reserve** and **Scheduled** say "Not known", as **Used elsewhere** does when nobody could tell. A provider whose first week is not over says when it ends. A week that a provider has no record of, while another has, says "Not measured". A row that used nothing and had no share in a week has a dash.
-
-    The reserve and what was used elsewhere are two rows, because use elsewhere does not come out of the reserve alone. What was used before Broam began to measure has a row while one of the weeks has some.
-
-    A week is what it was settled with. When a week is settled, Broam writes with it, in the same transaction, each budget with its name, its product, its share at the end of the week, what it was charged, what overrides paid of that, what it borrowed and what it lent, and the reserve with what was left of it. With each charge it writes whether it was scheduled and what an override paid. What expired is the share without what was used of it and what was lent. The shares are those at the moment when Broam settles the week, which is the first reading after its end, mostly within minutes. Nothing is worked out again for a view, so nobody's later change reaches a finished week.
-
-    A thread is scheduled when a workflow's start or a scheduled task of T3 Code began it, or the thread that started it. T3 Code's list of threads does not say that, so Broam reads each thread once, within a minute of its first run, and keeps what its first message says: that a scheduled task sent it, or a start that named its workflow. After an update it does so for the threads that ran in the last seven days, at most 60 of each environment every minute.
+  reporting-page: >-
+    Superseded by [unified budgets and attribution](unified-budgets-and-attribution.yml) and [standalone mobile UI](standalone-mobile-ui.yml). Reporting displays UTC calendar-week (Monday 00:00 UTC to Monday 00:00 UTC) and date-range summaries from 90-day retained intervals and `weekly_snapshot` rows: ongoing share calibration (used, lent, borrowed, expired), cumulative epic spend versus effort bet across weeks (backed by `budget_lifetime_spend`), and Unassigned/override leakage. Pre-0.3.0 settled per-pool periods remain readable as read-only `"Legacy 0.2 per-pool week"` rows. Retroactive fixes applied via change sets update all retained 90-day Reporting views automatically.
   where-everything-is: |-
     | What a person looks for | Where it is |
-    |---|---|
-    | A planned epic, an agent that is not held, a held reset that is due | Notifications |
-    | A finished epic | The open row of the budget that its share went to |
-    | Held threads, overrides | The open row of their budget |
-    | Held resets, promotions, other limits, models with a word of their own, accounts that are not measured | The provider's open column |
-    | Old limits by type of work | Notifications |
-    | Use by person and by type of work | Reporting |
+    | --- | --- |
+    | Pending agent proposals, staged edits, budget repairs | Changes |
+    | Active budgets, standalone epics, live ETAs, provider pacing, short-window time reservations, ready work | Budgets |
+    | Thread attribution, models, held threads and single/bulk reassignment | Threads |
+    | An agent that is not held, a held reset that is due, a blocked scheduled share, an old limit | Notifications |
+    | Calendar-week ongoing calibration, epic cumulative bet accuracy, Unassigned/override leakage | Reporting |
+    | Chronological record of who changed what when | Audit |
     | Environments, keys without one, the command that joins one | Environments |
   first-days: |-
     | State | What the pages show |

@@ -1,0 +1,25 @@
+$schema: https://refinery.systems/ontology/decision-record
+relationships:
+  contextualizes:
+    - unified-budgets-and-attribution
+    - combined-capacity-and-pacing
+description: >-
+  Operators need to stage multiple related budget edits, migrations and repairs before applying them, and agents need to propose new epics, attribution fixes or work-type changes for operator approval. Orchestrating agents also wait for closed gates to open and for proposals to be answered.
+considered-options:
+  "1": >-
+    **Immediate single-field writes plus HTTP long-polling.** Operators apply one change at a time, agents use a separate proposal schema, and waiting orchestrators poll `wait_for_start` in two-minute loops.
+  "2": >-
+    **Unified staged change sets plus event-driven thread wakeups.** Both operators and agents assemble multi-operation change sets that preview combined impact and apply atomically on operator approval. Waiting starts and pending proposals wake the originating thread directly through Broam's existing `t3code-client` connection when a slot opens or a change set is decided.
+decision-outcome:
+  chosen-option: 2
+  justification: >-
+    One change-set contract serves both interactive multi-step budget repairs and agent proposals, ensuring atomic validation, unified preview and one audit record. Push wakeups over `t3code-client` eliminate polling connections and queue-place timeouts for multi-hour waits.
+expected-outcomes:
+  positive:
+    - >-
+        Operators repair migrated or duplicate budgets safely in one previewed transaction.
+    - >-
+        Orchestrators end their turn while queued and resume automatically when room opens or a proposal is answered.
+  negative:
+    - >-
+        Broam tracks queued thread wakeups persistently and cleans them up when a waiting thread is archived or deleted.

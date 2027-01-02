@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Gate
 description: >-
-  Whether work of one [budget](budget.yml) may start or continue on one weekly [pool](pool.yml): open, narrowed or closed. A gate changes when usage, a [share](share.yml), a reset or a forecast does, and never by asking anyone.
+  Whether work in a [budget](budget.yml) may start or continue on combined rolling capacity—open, narrowed or closed—paired with each provider [pool](pool.yml)'s own exhaustion, shorter-limit and [time reservation](time-reservation.yml) guards.

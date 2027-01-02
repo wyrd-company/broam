@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Pool
 description: >-
-  One limit of one provider subscription that refills at a reset, such as a provider's week, one model family's week or a five-hour window. A provider reports how much of a pool is used as a percentage, and when the pool resets. A model draws on one pool or several at once. Budgets are set on weekly pools.
+  One limit of one provider subscription that refills at a reset, such as a provider's week, one model family's week or a five-hour window. A provider reports how much of a pool is used as a percentage and when it resets. Independent weekly pools contribute their learned list-price capacity to Broam's combined rolling pool and enforce provider-local guards.

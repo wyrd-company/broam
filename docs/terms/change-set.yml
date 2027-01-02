@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Change set
+description: >-
+  A staged bundle of one or more [budget](budget.yml), attribution, [work type](work-type.yml) or [time reservation](time-reservation.yml) edits—prepared either by an [operator](operator.yml) in the interface or by an agent—that previews its combined impact and applies atomically when accepted.

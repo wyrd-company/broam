@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Provider pacing
+description: >-
+  The live supply state of each provider [pool](pool.yml)—used percentage, time to reset, pace relative to an even line, active promotions, held resets, shorter limits and surplus or scarcity urgency—exposed so agents choose models and providers directly.
