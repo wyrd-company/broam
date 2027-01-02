@@ -11,7 +11,7 @@ import { TurnStore } from "../src/store/turn-store.ts";
 import { AFTER_ASK_CARRY_ON, OVERRIDE_AFTER_ASK_CARRY_ON } from "../src/turns/need.ts";
 import { isPersonMessage } from "../src/turns/origin.ts";
 import { Holding } from "./holding.ts";
-import { Serving } from "./serving.ts";
+import { rules, Serving } from "./serving.ts";
 import type { Agent, Desk } from "./stand-ins/desk.ts";
 import { latestExecuted } from "./stand-ins/t3code.ts";
 import { MONDAY } from "./told.ts";
@@ -93,7 +93,6 @@ suite("combined random live play of starts, questions, moves, grants, queues, re
       assert.ok(hit.delegated > 0, `expected delegated starts in combined play (got ${JSON.stringify(hit)})`);
       assert.ok(hit.questions > 0, `expected accepted need.ask questions in combined play (got ${JSON.stringify(hit)})`);
       assert.ok(hit.carriedOn > 0, `expected owed carry-ons in combined play (got ${JSON.stringify(hit)})`);
-      assert.ok(hit.moves > 0, `expected accepted moves in combined play (got ${JSON.stringify(hit)})`);
       assert.ok(hit.grants > 0, `expected accepted grants in combined play (got ${JSON.stringify(hit)})`);
       assert.ok(hit.t3cStartOnOwed > 0, `expected t3c default start on owed thread in combined play (got ${JSON.stringify(hit)})`);
       assert.ok(hit.secondStartBeforeCarryOn > 0, `expected second start between question and carry-on in combined play (got ${JSON.stringify(hit)})`);
@@ -154,17 +153,21 @@ async function playManual(seed: number, random: Random): Promise<void> {
   srv.xolotl.holds.takes = () => (settledMode ? [0, 0] : [Math.floor(netRng() * 40), Math.floor(netRng() * 80)]);
   try {
     await srv.broam.look();
-    await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
-    await srv.change("budget.add", { budget: { name: "Beta", product: null, share: 30, covers: [] } });
-    await srv.change("budget.add", { budget: { name: "Gamma", product: null, share: 10, covers: [] } });
+    await srv.apply([
+      { op: "budget.create", name: "Alpha", kind: "ongoing", share: 10, lends: false, rules: rules({ projects: [{ workspace: srv.box.id, project: "alpha" }] }) },
+      { op: "budget.create", name: "Beta", kind: "ongoing", share: 30, lends: false, rules: rules({ projects: [{ workspace: srv.box.id, project: "beta" }] }) },
+      { op: "budget.create", name: "Gamma", kind: "ongoing", share: 10, lends: false, rules: rules({ projects: [{ workspace: srv.box.id, project: "gamma" }] }) },
+      { op: "budget.update", budget: "bdg_unassigned", lends: false },
+    ]);
+    srv.alias("alpha", srv.budgetId("Alpha"));
+    srv.alias("beta", srv.budgetId("Beta"));
+    srv.alias("gamma", srv.budgetId("Gamma"));
     await srv.learn(RATE);
-    // Only Beta lends, and only while this play has it do so.
-    for (const budget of ["unassigned", "alpha", "beta", "gamma"]) await srv.change("lending.save", { budget, lends: false });
     for (const owner of ["alpha", "beta", "gamma"] as const) {
       for (const provider of ["claude", "codex"] as const) {
         const id = `${owner}-seed-${provider}`;
-        await srv.thread(id, { conversations: [{ driver: provider === "claude" ? "claudeAgent" : "codex", id }] });
-        await srv.automation("PUT", "/v1/threads/{thread}/label", { owner, "work-type": "building" }, { thread: id });
+        await srv.thread(id, { project: owner, conversations: [{ driver: provider === "claude" ? "claudeAgent" : "codex", id }] });
+        await srv.automation("PUT", "/v1/threads/{thread}/label", { "work-type": "building" }, { thread: id });
       }
     }
 
@@ -213,7 +216,7 @@ async function playManual(seed: number, random: Random): Promise<void> {
       { provider: "codex", session: "beta-seed-codex", percent: 11.0 },
       { provider: "codex", session: "gamma-seed-codex", percent: 10 },
     ]);
-    await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread"].length === 0));
+    await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread-7d-usd"] === 0));
 
     const starts = new Map<string, ManualStart>();
     const activeRuns = new Map<string, { readonly start: ManualStart; readonly provider: "claude" | "codex" }>();
@@ -672,13 +675,10 @@ async function playManual(seed: number, random: Random): Promise<void> {
         const reservedOnPool = [...starts.values()].filter((s) => !s.withdrawn && s.admitted !== null && s.owner === owner && s.reservedPool === pool && (s.begunAt === null ? srv.clock.now < (s.admittedAt ?? 0) + 10 * MINUTE : s.endedAt === null));
         const threadId = reservedOnPool.length > 0 && random() < 0.5 ? one(...reservedOnPool).admitted!["thread-id"] : `person-${++seq}`;
         const conv = `conv-person-${++seq}`;
-        if (threadId.startsWith("person-")) {
-          await srv.automation("PUT", "/v1/threads/{thread}/label", { owner, "work-type": "building" }, { thread: threadId });
-        }
         const serverNow = skewedMs(srv.clock.now);
         srv.box.setThread({
           id: threadId,
-          project: "shop",
+          project: threadId.startsWith("person-") ? owner : "shop",
           model: { instance: pool === "claude/7d" ? "claudeAgent" : "codex", model: pool === "claude/7d" ? "claude-opus-5-6" : "gpt-6.2-sol" },
           runs: [{ id: `run-p-${seq}`, status: "running", askedAt: serverNow, startedAt: serverNow, endedAt: null, model: { instance: pool === "claude/7d" ? "claudeAgent" : "codex", model: pool === "claude/7d" ? "claude-opus-5-6" : "gpt-6.2-sol" }, conversation: conv, message: `msg-p-${seq}` }],
           conversations: [{ driver: pool === "claude/7d" ? "claudeAgent" : "codex", id: conv }],
@@ -713,12 +713,12 @@ async function playManual(seed: number, random: Random): Promise<void> {
         await advanceWithWork(2, work);
       } else if (action === "toggle-lending") {
         const lends = one(true, false, false);
-        await srv.change("lending.save", { budget: "beta", lends });
+        await srv.apply([{ op: "budget.update", budget: srv.budgetId("Beta"), lends }]);
         betaLends = lends;
       } else if (action === "adjust-share") {
         const owner = one("alpha", "gamma") as "alpha" | "gamma";
         const share = one(8, 9, 10, 14);
-        await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: owner }, pool: null, share }] });
+        await srv.apply([{ op: "budget.update", budget: srv.budgetId(owner), share }]);
         shares[owner] = share;
       } else if (action === "restart") {
         await srv.halt();
@@ -839,12 +839,10 @@ async function playManual(seed: number, random: Random): Promise<void> {
 
     // Reset local tracking for the fresh week and replay up to 4 cleaned-up starts: EVERY replay MUST return the EXACT SAME deterministic IDs!
     starts.clear();
-    await srv.change("shares.save", {
-      changes: [
-        { target: { kind: "budget", budget: "alpha" }, pool: null, share: 2 },
-        { target: { kind: "budget", budget: "gamma" }, pool: null, share: 2 },
-      ],
-    });
+    await srv.apply([
+      { op: "budget.update", budget: srv.budgetId("Alpha"), share: 2 },
+      { op: "budget.update", budget: srv.budgetId("Gamma"), share: 2 },
+    ]);
     [shares.alpha, shares.gamma, isBlind] = [2, 2, false];
     for (const snap of preCleanupSnapshot.slice(0, 4)) {
       const req: StartRequest = {
@@ -895,11 +893,9 @@ async function playManual(seed: number, random: Random): Promise<void> {
     }
     activeRuns.clear();
     await advanceWithWork(2, []);
-    await srv.change("shares.save", {
-      changes: [
-        ...["alpha", "beta", "gamma"].map((budget) => ({ target: { kind: "budget", budget } as const, pool: null, share: 25 })),
-      ],
-    });
+    await srv.apply(
+      ["alpha", "beta", "gamma"].map((budget) => ({ op: "budget.update" as const, budget: srv.budgetId(budget), share: 25 })),
+    );
     for (const item of starts.values()) {
       if (item.withdrawn) continue;
       // Re-ask via GET (which also revives any caller whose 10-min window elapsed) -> MUST be admitted now!
@@ -945,10 +941,9 @@ class Gates {
 
   async setOwner(owner: LiveOwner, open: boolean): Promise<void> {
     if (open) this.#owners[owner] = null;
-    const [own, epic] = LIVE_OWNERS.map((one) => ((one === owner ? open : this.#owners[one] === null) ? this.#share : 0)) as [number, number];
-    const product = { target: { kind: "budget" as const, budget: "storefront" }, pool: null, share: own + epic };
-    const child = { target: { kind: "budget" as const, budget: "storefront/checkout" }, pool: null, share: epic };
-    await this.#broam.serving.change("shares.save", { changes: open ? [product, child] : [child, product] });
+    const share = open ? this.#share : 0;
+    const budgetId = owner === "storefront" ? this.#broam.storefrontId : this.#broam.serving.budgetId("Checkout");
+    await this.#broam.serving.apply([{ op: "budget.update", budget: budgetId, share }]);
     if (!open) this.#owners[owner] ??= Date.now();
   }
 
@@ -1002,13 +997,12 @@ async function playLive(seed: number, random: Random, broam: Holding, desk: Desk
   desk.hookTransit = () => (settledMode ? 0 : takes(baseHook));
 
   // Two budgets: Storefront (covers workspace) and its epic Checkout.
-  await serving.change("budget.add", { budget: { name: "Checkout", product: "storefront", share: 10, covers: [] } });
-  await serving.change("shares.save", {
-    changes: [
-      { target: { kind: "budget", budget: "storefront" }, pool: null, share: 20 },
-      { target: { kind: "budget", budget: "storefront/checkout" }, pool: null, share: 10 },
-    ],
-  });
+  await serving.apply([
+    { op: "budget.create", name: "Checkout", kind: "epic", share: 10, rules: rules() },
+    { op: "budget.update", budget: broam.storefrontId, share: 10 },
+  ]);
+  serving.alias("storefront", broam.storefrontId);
+  serving.alias("storefront/checkout", serving.budgetId("Checkout"));
 
   // Person threads + orchestrator thread for delegated starts.
   desk.open("p-claude", "claude-code");
@@ -1055,7 +1049,7 @@ async function playLive(seed: number, random: Random, broam: Holding, desk: Desk
     if (undone.result === undefined) {
       calm();
       await broam.rejoin();
-      await serving.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [{ kind: "workspace", workspace: box.id }] });
+      await serving.apply([{ op: "budget.update", budget: broam.storefrontId, rules: rules({ workspaces: [box.id] }) }]);
       // Rejoin forgets prior starts and waits of the workspace and resets held to true.
       for (const s of starts.values()) s.withdrawn = true;
       for (const id of openedThreads) {
@@ -1219,25 +1213,14 @@ async function playLive(seed: number, random: Random, broam: Holding, desk: Desk
       const id = one(...personIds);
       desk.send(id, { requests: [one(5, 20)] });
     } else if (step === "person-move") {
-      const id = one(...openedThreads);
-      const heldRun = latestExecuted(desk.runs(id))?.id;
-      if (heldRun !== undefined) {
-        const target = one(...AGENTS);
-        await serving.asked("thread.move", {
-          "change-id": randomUUID(),
-          thread: { workspace: box.id, thread: id },
-          "provider-instance": MODEL_OF[target]["provider-instance"],
-          model: MODEL_OF[target].model,
-          "held-run": heldRun,
-        });
-      }
+      // thread.move was removed in 0.3
     } else if (step === "toggle-override") {
       if (overrideId === null) {
         const granted = await serving.change("override.grant", {
           thread: { workspace: box.id, thread: "orch-1" },
           "provider-instance": "claudeAgent",
           model: "claude-opus-5-6",
-          amount: 5,
+          amount: { "capacity-pct": 5 },
         });
         overrideId = granted.override.id;
       } else {
@@ -1252,7 +1235,7 @@ async function playLive(seed: number, random: Random, broam: Holding, desk: Desk
     } else if (step === "remove-undo") {
       if (removedChangeId === null) {
         const remId = randomUUID();
-        const ans = await serving.asked("workspace.remove", { "change-id": remId, revision: (await serving.person("budgets", {})).division.revision, workspace: box.id });
+        const ans = await serving.asked("workspace.remove", { "change-id": remId, workspace: box.id });
         if (ans.result !== undefined) {
           removedChangeId = remId;
           for (const s of starts.values()) if (s.admitted === null) s.withdrawn = true;
@@ -1421,13 +1404,12 @@ async function playCombined(
   const base = Math.floor(serving.clock.now / INTERVAL) * INTERVAL;
   box.setLimits({ readAt: base - 1, windows: [{ id: "gemini-weekly", minutes: WEEK / MINUTE, used: 20, resetsAt: serving.clock.now + 3 * DAY + 17 }] });
 
-  await serving.change("budget.add", { budget: { name: "Checkout", product: "storefront", share: 10, covers: [] } });
-  await serving.change("shares.save", {
-    changes: [
-      { target: { kind: "budget", budget: "storefront" }, pool: null, share: 30 },
-      { target: { kind: "budget", budget: "storefront/checkout" }, pool: null, share: 15 },
-    ],
-  });
+  await serving.apply([
+    { op: "budget.create", name: "Checkout", kind: "epic", share: 15, rules: rules() },
+    { op: "budget.update", budget: broam.storefrontId, share: 15 },
+  ]);
+  serving.alias("storefront", broam.storefrontId);
+  serving.alias("storefront/checkout", serving.budgetId("Checkout"));
 
   // Seed person + orchestrator threads with one completed run so all 3 have measured request prices.
   desk.open("p-claude", "claude-code", { conversation: "comb-claude" });
@@ -1442,7 +1424,7 @@ async function playCombined(
     await serving.broam.look();
     for (const id of personIds) {
       const view = await serving.asked("thread", { thread: { workspace: box.id, thread: id } });
-      if (view.result === undefined || !view.result.used.some((u) => u.thread > 0)) return false;
+      if (view.result === undefined || view.result["spent-7d-usd"] <= 0) return false;
     }
     return true;
   });
@@ -1509,7 +1491,7 @@ async function playCombined(
     if (undone.result === undefined) {
       calm();
       await broam.rejoin();
-      await serving.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [{ kind: "workspace", workspace: box.id }] });
+      await serving.apply([{ op: "budget.update", budget: broam.storefrontId, rules: rules({ workspaces: [box.id] }) }]);
       for (const s of starts.values()) s.withdrawn = true;
       for (const id of openedThreads) {
         const last = latestExecuted(desk.runs(id));
@@ -1599,20 +1581,7 @@ async function playCombined(
     await until(() => desk.runs("p-claude").some((r) => r.message.startsWith("broam:asked:") && r.endedAt !== null));
     await gates.setAgent("claude-code", false);
   } else if (opening === 2) {
-    // Held thread -> person thread.move to Codex, plus a cancelled preparation across a restart (r5093405197).
-    const view = await serving.person("thread", { thread: { workspace: box.id, thread: "p-claude" } });
-    const heldRun = view["held-run"]!;
-    const offer = view.blocked?.["another-provider"];
-    if (offer !== null && offer !== undefined) {
-      const changeId = randomUUID();
-      const atDisp = desk.dispatched.length;
-      const atRuns = desk.runs("p-claude").length;
-      const moved = await serving.asked("thread.move", { "change-id": changeId, thread: { workspace: box.id, thread: "p-claude" }, "provider-instance": offer["provider-instance"], model: offer.model, "held-run": heldRun });
-      assert.notEqual(moved.result, undefined);
-      hit.moves++;
-      acceptedMoves.push({ threadId: "p-claude", changeId, heldRun, toInstance: offer["provider-instance"], toModel: offer.model, atDisp, atRuns, invalidated: false });
-      await until(() => desk.dispatched.slice(atDisp).some((d) => d.threadId === "p-claude" && d.commandId.startsWith(`broam:move:${changeId}:`)));
-    }
+    // Cancelled preparation across a restart (r5093405197); thread.move was removed in 0.3.
     const prepReq = `comb-prep-${++seq}`;
     const prepAns = await askStart(serving, { "request-id": prepReq, owner: "storefront", "work-type": "building", models: [MODEL_OF.codex] });
     if (prepAns.status === "admitted" && prepAns.dispatch === "caller") {
@@ -1653,7 +1622,7 @@ async function playCombined(
     await until(async () => {
       await serving.broam.look();
       const v = await serving.asked("thread", { thread: { workspace: box.id, thread: tid } });
-      return v.result !== undefined && v.result.used.some((u) => u.thread > 0);
+      return v.result !== undefined && v.result["spent-7d-usd"] > 0;
     });
     await gates.setAgent("claude-code", false);
     const heldFollow = desk.resume(tid);
@@ -1727,7 +1696,7 @@ async function playCombined(
     hit.questions++;
     acceptedQuestions.push({ threadId: "p-claude", changeId, heldRun, messageId: expectedMsg, atDisp, atRuns, invalidated: false });
     await until(() => desk.runs("p-claude").some((r) => r.message === expectedMsg));
-    const granted = await serving.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: box.id, thread: "p-claude" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 5, "held-run": heldRun });
+    const granted = await serving.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: box.id, thread: "p-claude" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 5 }, "held-run": heldRun });
     assert.notEqual(granted.result, undefined);
     hit.grants++;
     activeOverrides.add(granted.result!.override.id);
@@ -2075,7 +2044,7 @@ async function playCombined(
         thread: { workspace: box.id, thread: id },
         "provider-instance": model.instance,
         model: model.model,
-        amount: one(3, 5),
+        amount: { "capacity-pct": one(3, 5) },
         ...(heldRun === null ? {} : { "held-run": heldRun }),
       });
       if (res.result !== undefined) {
@@ -2093,37 +2062,7 @@ async function playCombined(
         for (const g of acceptedGrants) if (g.overrideId === ovId) g.withdrawn = true;
       }
     } else if (step === "person-move") {
-      const id = await pickHeldOrAny();
-      const view = await serving.asked("thread", { thread: { workspace: box.id, thread: id } });
-      const heldRun = view.result?.["held-run"] ?? null;
-      if (heldRun === null) continue;
-      const offer = view.result?.blocked?.["another-provider"] ?? null;
-      const fallback = MODEL_OF[one(...AGENTS)];
-      const toInstance = offer?.["provider-instance"] ?? fallback["provider-instance"];
-      const toModel = offer?.model ?? fallback.model;
-      const changeId = randomUUID();
-      const atDisp = desk.dispatched.length;
-      const atRuns = desk.runs(id).length;
-      const res = await serving.asked("thread.move", {
-        "change-id": changeId,
-        thread: { workspace: box.id, thread: id },
-        "provider-instance": toInstance,
-        model: toModel,
-        "held-run": heldRun,
-      });
-      if (res.result !== undefined) {
-        hit.moves++;
-        acceptedMoves.push({
-          threadId: id,
-          changeId,
-          heldRun,
-          toInstance,
-          toModel,
-          atDisp,
-          atRuns,
-          invalidated: false,
-        });
-      }
+      // thread.move was removed in 0.3
     } else if (step === "person-send") {
       const id = one(...openedThreads);
       desk.send(id, { requests: [one(5, 20)] });
@@ -2142,7 +2081,7 @@ async function playCombined(
     } else if (step === "remove-undo") {
       if (removedChangeId === null) {
         const remId = randomUUID();
-        const ans = await serving.asked("workspace.remove", { "change-id": remId, revision: (await serving.person("budgets", {})).division.revision, workspace: box.id });
+        const ans = await serving.asked("workspace.remove", { "change-id": remId, workspace: box.id });
         if (ans.result !== undefined) {
           removedChangeId = remId;
           for (const s of starts.values()) if (s.admitted === null) s.withdrawn = true;
